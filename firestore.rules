@@ -1,0 +1,897 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection check doc
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & Identity Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompositeId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'sikarwardevraj44@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+      );
+    }
+
+    function hasAdminPermission(perm) {
+      return isSuperAdmin() || (
+        isAdmin() &&
+        perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
+      );
+    }
+
+    function isPromoter() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/promoters/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/promoters/$(request.auth.uid)).data.active == true;
+    }
+
+    function isSafeImageString(val) {
+      return val is string && val.size() <= 550000 && (
+        val == '' ||
+        val.matches('^https://.*') ||
+        val.matches('^/src/assets/.*') ||
+        val.matches('^/assets/.*') ||
+        val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
+          'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
+          'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl', 'auraScore',
+          'auraBadges', 'isVerified', 'isFeatured', 'accountStatus', 'showAura',
+          'discoverable', 'referralCode', 'referredByCode', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
+          'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
+          'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl', 'auraScore',
+          'auraBadges', 'isVerified', 'isFeatured', 'accountStatus', 'showAura',
+          'discoverable', 'referralCode', 'referredByCode', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.age is number && data.age >= 18 && data.age <= 99 &&
+        data.gender in ['Man', 'Woman', 'Non-binary', 'Other'] &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.bio is string && data.bio.size() <= 400 &&
+        data.musicPreferences is list && data.musicPreferences.size() <= 8 &&
+        (data.musicPreferences.size() == 0 || data.musicPreferences[0] is string) &&
+        data.nightlifeVibe is string && data.nightlifeVibe.size() >= 1 && data.nightlifeVibe.size() <= 60 &&
+        data.crewMode in ['Solo', 'Duo', 'Squad'] &&
+        data.nightlifeStatus in ['Going Out Tonight', 'Looking for Crew', 'Pre-Gaming', 'At the Venue', 'Resting'] &&
+        data.selectedClubId is string && data.selectedClubId.size() <= 128 &&
+        data.selectedClubName is string && data.selectedClubName.size() <= 100 &&
+        data.primaryPhotoId is string && data.primaryPhotoId.size() <= 128 &&
+        isSafeImageString(data.primaryPhotoUrl) &&
+        data.auraScore is number && data.auraScore >= 0 && data.auraScore <= 10000 &&
+        data.auraBadges is list && data.auraBadges.size() <= 6 &&
+        (data.auraBadges.size() == 0 || data.auraBadges[0] is string) &&
+        data.isVerified is bool &&
+        data.isFeatured is bool &&
+        data.accountStatus in ['active', 'suspended', 'blocked'] &&
+        data.showAura is bool &&
+        data.discoverable is bool &&
+        data.referralCode is string && data.referralCode.size() <= 32 &&
+        data.referredByCode is string && data.referredByCode.size() <= 32 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'phone', 'authProvider', 'ageConfirmed18Plus',
+          'privacyShowCity', 'privacyShowDestination', 'notifyMatches',
+          'notifyDestination', 'notifyExpiry', 'notifyPromotions',
+          'notifyGuestList', 'blockedUserIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'phone', 'authProvider', 'ageConfirmed18Plus',
+          'privacyShowCity', 'privacyShowDestination', 'notifyMatches',
+          'notifyDestination', 'notifyExpiry', 'notifyPromotions',
+          'notifyGuestList', 'blockedUserIds', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.authProvider in ['google', 'email', 'phone', 'apple'] &&
+        data.ageConfirmed18Plus is bool && data.ageConfirmed18Plus == true &&
+        data.privacyShowCity is bool &&
+        data.privacyShowDestination is bool &&
+        data.notifyMatches is bool &&
+        data.notifyDestination is bool &&
+        data.notifyExpiry is bool &&
+        data.notifyPromotions is bool &&
+        data.notifyGuestList is bool &&
+        data.blockedUserIds is list && data.blockedUserIds.size() <= 100 &&
+        (data.blockedUserIds.size() == 0 || data.blockedUserIds[0] is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPhoto(data) {
+      return data.keys().hasAll(['id', 'userId', 'imageData', 'isPrimary', 'order', 'moderatedStatus', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'imageData', 'isPrimary', 'order', 'moderatedStatus', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isSafeImageString(data.imageData) && data.imageData.size() >= 10 &&
+        data.isPrimary is bool &&
+        data.order is number && data.order >= 0 && data.order <= 20 &&
+        data.moderatedStatus in ['approved', 'flagged', 'removed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClub(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'city', 'address', 'openingHours',
+          'contactInfo', 'logoUrl', 'coverImage', 'galleryImages',
+          'musicGenres', 'vibe', 'entryInfo', 'dressCode', 'energyLevel',
+          'energyStatus', 'isHotTonight', 'isPeaking', 'isFeatured', 'isTrending',
+          'isActive', 'promoterWhatsapp', 'promoterUid', 'promoterCode',
+          'benefits', 'activePromotion', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'description', 'city', 'address', 'openingHours',
+          'contactInfo', 'logoUrl', 'coverImage', 'galleryImages',
+          'musicGenres', 'vibe', 'entryInfo', 'dressCode', 'energyLevel',
+          'energyStatus', 'isHotTonight', 'isPeaking', 'isFeatured', 'isTrending',
+          'isActive', 'promoterWhatsapp', 'promoterUid', 'promoterCode',
+          'benefits', 'activePromotion', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 200 &&
+        data.openingHours is string && data.openingHours.size() <= 120 &&
+        data.contactInfo is string && data.contactInfo.size() <= 120 &&
+        isSafeImageString(data.logoUrl) &&
+        isSafeImageString(data.coverImage) &&
+        data.galleryImages is list && data.galleryImages.size() <= 6 &&
+        (data.galleryImages.size() == 0 || data.galleryImages[0] is string) &&
+        data.musicGenres is list && data.musicGenres.size() <= 8 &&
+        (data.musicGenres.size() == 0 || data.musicGenres[0] is string) &&
+        data.vibe is string && data.vibe.size() >= 1 && data.vibe.size() <= 100 &&
+        data.entryInfo is string && data.entryInfo.size() >= 1 && data.entryInfo.size() <= 160 &&
+        data.dressCode is string && data.dressCode.size() <= 120 &&
+        data.energyLevel is number && data.energyLevel >= 1 && data.energyLevel <= 10 &&
+        data.energyStatus in ['QUIET', 'WARMING', 'GOOD', 'HOT', 'PEAKING'] &&
+        data.isHotTonight is bool &&
+        data.isPeaking is bool &&
+        data.isFeatured is bool &&
+        data.isTrending is bool &&
+        data.isActive is bool &&
+        data.promoterWhatsapp is string && data.promoterWhatsapp.size() <= 32 &&
+        data.promoterUid is string && data.promoterUid.size() <= 128 &&
+        data.promoterCode is string && data.promoterCode.size() <= 32 &&
+        data.benefits is list && data.benefits.size() <= 8 &&
+        (data.benefits.size() == 0 || data.benefits[0] is string) &&
+        data.activePromotion is string && data.activePromotion.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClubEvent(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'clubId', 'clubName', 'eventDate',
+          'startTime', 'posterUrl', 'thumbnailUrl', 'entryFee', 'offerText',
+          'isPublished', 'isFeatured', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'clubId', 'clubName', 'eventDate',
+          'startTime', 'posterUrl', 'thumbnailUrl', 'entryFee', 'offerText',
+          'isPublished', 'isFeatured', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 500 &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 100 &&
+        data.eventDate is string && data.eventDate.size() >= 1 && data.eventDate.size() <= 40 &&
+        data.startTime is string && data.startTime.size() <= 40 &&
+        isSafeImageString(data.posterUrl) &&
+        isSafeImageString(data.thumbnailUrl) &&
+        data.entryFee is string && data.entryFee.size() <= 120 &&
+        data.offerText is string && data.offerText.size() <= 200 &&
+        data.isPublished is bool &&
+        data.isFeatured is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSwipe(data) {
+      return data.keys().hasAll(['id', 'fromUid', 'toUid', 'direction', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'fromUid', 'toUid', 'direction', 'createdAt']) &&
+        isValidCompositeId(data.id) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.fromUid != data.toUid &&
+        data.direction in ['like', 'pass'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMatch(data) {
+      return data.keys().hasAll([
+          'id', 'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'userAPhoto', 'userBPhoto', 'userAClubId', 'userAClubName',
+          'userBClubId', 'userBClubName', 'confirmedClubId', 'confirmedClubName',
+          'confirmationStatus', 'status', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'userAPhoto', 'userBPhoto', 'userAClubId', 'userAClubName',
+          'userBClubId', 'userBClubName', 'confirmedClubId', 'confirmedClubName',
+          'confirmationStatus', 'status', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidCompositeId(data.id) &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA != data.userB &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.participants[0] == data.userA && data.participants[1] == data.userB &&
+        data.userAName is string && data.userAName.size() <= 80 &&
+        data.userBName is string && data.userBName.size() <= 80 &&
+        isSafeImageString(data.userAPhoto) &&
+        isSafeImageString(data.userBPhoto) &&
+        data.userAClubId is string && data.userAClubId.size() <= 128 &&
+        data.userAClubName is string && data.userAClubName.size() <= 100 &&
+        data.userBClubId is string && data.userBClubId.size() <= 128 &&
+        data.userBClubName is string && data.userBClubName.size() <= 100 &&
+        data.confirmedClubId is string && data.confirmedClubId.size() <= 128 &&
+        data.confirmedClubName is string && data.confirmedClubName.size() <= 100 &&
+        data.confirmationStatus in ['pending', 'mismatch', 'confirmed'] &&
+        data.status in ['active', 'expired', 'archived', 'removed'] &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGuestListRequest(data) {
+      return data.keys().hasAll([
+          'id', 'matchId', 'clubId', 'clubName', 'eventId', 'eventTitle',
+          'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'userAConfirmed', 'userBConfirmed', 'promoterCode', 'promoterUid',
+          'whatsappOpened', 'clubConfirmationStatus', 'attendanceConfirmed',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'matchId', 'clubId', 'clubName', 'eventId', 'eventTitle',
+          'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'userAConfirmed', 'userBConfirmed', 'promoterCode', 'promoterUid',
+          'whatsappOpened', 'clubConfirmationStatus', 'attendanceConfirmed',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidCompositeId(data.matchId) &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 100 &&
+        data.eventId is string && data.eventId.size() <= 128 &&
+        data.eventTitle is string && data.eventTitle.size() <= 120 &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.participants is list && data.participants.size() == 2 &&
+        data.participants[0] == data.userA && data.participants[1] == data.userB &&
+        data.userAName is string && data.userAName.size() <= 80 &&
+        data.userBName is string && data.userBName.size() <= 80 &&
+        data.userAConfirmed is bool &&
+        data.userBConfirmed is bool &&
+        data.promoterCode is string && data.promoterCode.size() <= 32 &&
+        data.promoterUid is string && data.promoterUid.size() <= 128 &&
+        data.whatsappOpened is bool &&
+        data.clubConfirmationStatus in ['pending_promoter', 'listed', 'checked_in', 'cancelled', 'no_show', 'declined'] &&
+        data.attendanceConfirmed is bool &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll([
+          'id', 'promoterUid', 'promoterName', 'referralCode',
+          'referredUserUid', 'referredUserName', 'clubId', 'clubName',
+          'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'promoterUid', 'promoterName', 'referralCode',
+          'referredUserUid', 'referredUserName', 'clubId', 'clubName',
+          'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.promoterUid is string && data.promoterUid.size() <= 128 &&
+        data.promoterName is string && data.promoterName.size() <= 80 &&
+        data.referralCode is string && data.referralCode.size() >= 1 && data.referralCode.size() <= 32 &&
+        isValidId(data.referredUserUid) &&
+        data.referredUserName is string && data.referredUserName.size() <= 80 &&
+        data.clubId is string && data.clubId.size() <= 128 &&
+        data.clubName is string && data.clubName.size() <= 100 &&
+        data.status in ['registered', 'guest_listed', 'checked_in'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.type in ['match', 'destination', 'confirmation', 'expiry', 'promotion', 'guest_list', 'account'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+        data.relatedId is string && data.relatedId.size() <= 260 &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'id', 'reporterUid', 'targetUid', 'targetType', 'targetId',
+          'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reporterUid', 'targetUid', 'targetType', 'targetId',
+          'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.reporterUid) &&
+        isValidId(data.targetUid) &&
+        data.targetType in ['user', 'match', 'photo'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 260 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120 &&
+        data.details is string && data.details.size() <= 500 &&
+        data.status in ['open', 'reviewed', 'resolved', 'dismissed'] &&
+        data.adminNote is string && data.adminNote.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'permissions', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'role', 'permissions', 'active', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.name is string && data.name.size() <= 80 &&
+        data.role in ['super_admin', 'admin'] &&
+        data.permissions is list && data.permissions.size() <= 12 &&
+        (data.permissions.size() == 0 || data.permissions[0] is string) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'status', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.actorUid) &&
+        data.actorEmail is string && data.actorEmail.size() <= 160 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.targetType is string && data.targetType.size() <= 60 &&
+        data.targetId is string && data.targetId.size() <= 260 &&
+        data.details is string && data.details.size() <= 400 &&
+        data.status in ['success', 'failed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll([
+          'appName', 'appLogoUrl', 'accentColor', 'maxActiveMatches',
+          'matchDurationHours', 'minAge', 'ageGateText', 'communityGuidelines',
+          'emergencyHelpText', 'whatsappNumber', 'whatsappMessageTemplate',
+          'heroHeadline', 'heroSubheadline', 'heroBannerUrl',
+          'clubsSectionTitle', 'eventsSectionTitle', 'announcements',
+          'features', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appName', 'appLogoUrl', 'accentColor', 'maxActiveMatches',
+          'matchDurationHours', 'minAge', 'ageGateText', 'communityGuidelines',
+          'emergencyHelpText', 'whatsappNumber', 'whatsappMessageTemplate',
+          'heroHeadline', 'heroSubheadline', 'heroBannerUrl',
+          'clubsSectionTitle', 'eventsSectionTitle', 'announcements',
+          'features', 'updatedAt'
+        ]) &&
+        data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 40 &&
+        isSafeImageString(data.appLogoUrl) &&
+        data.accentColor is string && data.accentColor.size() <= 20 &&
+        data.maxActiveMatches is number && data.maxActiveMatches >= 1 && data.maxActiveMatches <= 50 &&
+        data.matchDurationHours is number && data.matchDurationHours >= 1 && data.matchDurationHours <= 168 &&
+        data.minAge is number && data.minAge >= 18 && data.minAge <= 30 &&
+        data.ageGateText is string && data.ageGateText.size() <= 240 &&
+        data.communityGuidelines is string && data.communityGuidelines.size() <= 800 &&
+        data.emergencyHelpText is string && data.emergencyHelpText.size() <= 300 &&
+        data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 32 &&
+        data.whatsappMessageTemplate is string && data.whatsappMessageTemplate.size() >= 1 && data.whatsappMessageTemplate.size() <= 200 &&
+        data.heroHeadline is string && data.heroHeadline.size() >= 1 && data.heroHeadline.size() <= 100 &&
+        data.heroSubheadline is string && data.heroSubheadline.size() >= 1 && data.heroSubheadline.size() <= 200 &&
+        isSafeImageString(data.heroBannerUrl) &&
+        data.clubsSectionTitle is string && data.clubsSectionTitle.size() <= 80 &&
+        data.eventsSectionTitle is string && data.eventsSectionTitle.size() <= 80 &&
+        data.announcements is list && data.announcements.size() <= 5 &&
+        (data.announcements.size() == 0 || data.announcements[0] is string) &&
+        data.features is map &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (
+        uid == request.auth.uid || resource.data.accountStatus == 'active' || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.accountStatus == 'active' ||
+        resource.data.uid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(uid) && isSignedIn() && isOwner(uid) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().isVerified == false &&
+        incoming().isFeatured == false &&
+        incoming().accountStatus == 'active' &&
+        incoming().auraScore == 10 &&
+        incoming().auraBadges.size() == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid) && isSignedIn() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('users') || (
+            isOwner(uid) &&
+            existing().accountStatus == 'active' &&
+            incoming().isVerified == existing().isVerified &&
+            incoming().isFeatured == existing().isFeatured &&
+            incoming().accountStatus == existing().accountStatus &&
+            incoming().auraScore == existing().auraScore &&
+            incoming().auraBadges == existing().auraBadges &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
+              'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
+              'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl',
+              'showAura', 'discoverable', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(uid) && (isOwner(uid) || hasAdminPermission('users'));
+    }
+
+    match /userPrivate/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || hasAdminPermission('users'));
+      allow list: if hasAdminPermission('users');
+
+      allow create: if isValidId(uid) && isSignedIn() && isOwner(uid) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid) && isSignedIn() &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('users') || (
+            isOwner(uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'phone', 'privacyShowCity', 'privacyShowDestination',
+              'notifyMatches', 'notifyDestination', 'notifyExpiry',
+              'notifyPromotions', 'notifyGuestList', 'blockedUserIds', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(uid) && (isOwner(uid) || hasAdminPermission('users'));
+    }
+
+    match /userPhotos/{photoId} {
+      allow get: if isValidId(photoId) && isSignedIn() && (
+        resource.data.moderatedStatus == 'approved' ||
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.moderatedStatus == 'approved' ||
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(photoId) && isSignedIn() &&
+        isValidUserPhoto(incoming()) &&
+        incoming().id == photoId &&
+        incoming().userId == request.auth.uid &&
+        incoming().moderatedStatus == 'approved' &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidId(photoId) && isSignedIn() &&
+        isValidUserPhoto(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          hasAdminPermission('users') || (
+            existing().userId == request.auth.uid &&
+            incoming().moderatedStatus == existing().moderatedStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isPrimary', 'order', 'imageData'])
+          )
+        );
+
+      allow delete: if isValidId(photoId) && isSignedIn() && (
+        existing().userId == request.auth.uid || hasAdminPermission('users')
+      );
+    }
+
+    match /clubs/{clubId} {
+      allow get: if isValidId(clubId) && isSignedIn() && (
+        resource.data.isActive == true || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.isActive == true || isAdmin()
+      );
+
+      allow create: if isValidId(clubId) && hasAdminPermission('clubs') &&
+        isValidClub(incoming()) &&
+        incoming().id == clubId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(clubId) && hasAdminPermission('clubs') &&
+        isValidClub(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(clubId) && hasAdminPermission('clubs');
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (
+        resource.data.isPublished == true || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.isPublished == true || isAdmin()
+      );
+
+      allow create: if isValidId(eventId) && hasAdminPermission('events') &&
+        isValidClubEvent(incoming()) &&
+        incoming().id == eventId &&
+        exists(/databases/$(database)/documents/clubs/$(incoming().clubId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(eventId) && hasAdminPermission('events') &&
+        isValidClubEvent(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(eventId) && hasAdminPermission('events');
+    }
+
+    match /swipes/{swipeId} {
+      allow get: if isValidCompositeId(swipeId) && isSignedIn() && (
+        resource == null ||
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(swipeId) && isSignedIn() &&
+        isValidSwipe(incoming()) &&
+        incoming().id == swipeId &&
+        incoming().fromUid == request.auth.uid &&
+        swipeId == (incoming().fromUid + '_' + incoming().toUid) &&
+        exists(/databases/$(database)/documents/users/$(incoming().toUid)) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidCompositeId(swipeId) && isAdmin();
+      allow delete: if isValidCompositeId(swipeId) && (
+        isAdmin() || (isSignedIn() && existing().fromUid == request.auth.uid)
+      );
+    }
+
+    match /matches/{matchId} {
+      allow get: if isValidCompositeId(matchId) && isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(matchId) && isSignedIn() &&
+        isValidMatch(incoming()) &&
+        incoming().id == matchId &&
+        request.auth.uid in incoming().participants &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(169, 'h') &&
+        existsAfter(/databases/$(database)/documents/swipes/$(incoming().userA + '_' + incoming().userB)) &&
+        existsAfter(/databases/$(database)/documents/swipes/$(incoming().userB + '_' + incoming().userA));
+
+      allow update: if isValidCompositeId(matchId) && isSignedIn() &&
+        isValidMatch(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userA == existing().userA &&
+        incoming().userB == existing().userB &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('matches') || (
+            request.auth.uid in existing().participants &&
+            existing().status != 'removed' && (
+              (request.auth.uid == existing().userA &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'userAClubId', 'userAClubName', 'confirmedClubId',
+                  'confirmedClubName', 'confirmationStatus', 'updatedAt'
+                ])) ||
+              (request.auth.uid == existing().userB &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'userBClubId', 'userBClubName', 'confirmedClubId',
+                  'confirmedClubName', 'confirmationStatus', 'updatedAt'
+                ])) ||
+              (existing().status == 'active' &&
+                incoming().status in ['expired', 'archived'] &&
+                request.time >= existing().expiresAt &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            )
+          )
+        );
+
+      allow delete: if isValidCompositeId(matchId) && hasAdminPermission('matches');
+    }
+
+    match /guestListRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participants ||
+        resource.data.promoterUid == request.auth.uid ||
+        isPromoter() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        resource.data.promoterUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(requestId) && isSignedIn() &&
+        isValidGuestListRequest(incoming()) &&
+        incoming().id == requestId &&
+        request.auth.uid in incoming().participants &&
+        incoming().clubConfirmationStatus == 'pending_promoter' &&
+        incoming().attendanceConfirmed == false &&
+        exists(/databases/$(database)/documents/matches/$(incoming().matchId)) &&
+        exists(/databases/$(database)/documents/clubs/$(incoming().clubId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(requestId) && isSignedIn() &&
+        isValidGuestListRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().matchId == existing().matchId &&
+        incoming().userA == existing().userA &&
+        incoming().userB == existing().userB &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('guestlists') || (
+            isPromoter() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clubConfirmationStatus', 'attendanceConfirmed', 'promoterUid', 'notes', 'updatedAt'
+            ])
+          ) || (
+            request.auth.uid in existing().participants &&
+            incoming().clubConfirmationStatus == existing().clubConfirmationStatus &&
+            incoming().attendanceConfirmed == existing().attendanceConfirmed &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'whatsappOpened', 'userAConfirmed', 'userBConfirmed', 'clubId', 'clubName', 'eventId', 'eventTitle', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(requestId) && hasAdminPermission('guestlists');
+    }
+
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && isSignedIn() && (
+        resource.data.referredUserUid == request.auth.uid ||
+        resource.data.promoterUid == request.auth.uid ||
+        isPromoter() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.referredUserUid == request.auth.uid ||
+        resource.data.promoterUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(referralId) && isSignedIn() &&
+        isValidReferral(incoming()) &&
+        incoming().id == referralId &&
+        (incoming().referredUserUid == request.auth.uid || isPromoter() || hasAdminPermission('promoters')) &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidId(referralId) && (hasAdminPermission('promoters') || isPromoter()) &&
+        isValidReferral(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isValidId(referralId) && hasAdminPermission('promoters');
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isValidId(notifId) && isSignedIn() &&
+        isValidNotification(incoming()) &&
+        incoming().id == notifId &&
+        incoming().read == false &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          incoming().userId == request.auth.uid ||
+          (
+            incoming().type in ['match', 'destination', 'confirmation', 'guest_list'] &&
+            incoming().relatedId.size() > 0 &&
+            existsAfter(/databases/$(database)/documents/matches/$(incoming().relatedId))
+          )
+        );
+
+      allow update: if isValidId(notifId) && isSignedIn() &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          )
+        );
+
+      allow delete: if isValidId(notifId) && isSignedIn() && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (
+        resource.data.reporterUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.reporterUid == request.auth.uid || isAdmin()
+      );
+
+      allow create: if isValidId(reportId) && isSignedIn() &&
+        isValidReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(reportId) && hasAdminPermission('users') &&
+        isValidReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(reportId) && hasAdminPermission('users');
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isSuperAdmin() &&
+        isValidAdminRole(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /adminLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() &&
+        isValidAdminLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /promoters/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create, update, delete: if isValidId(uid) && hasAdminPermission('promoters');
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'global';
+      allow list: if isAdmin();
+      allow create, update: if settingId == 'global' && hasAdminPermission('content') &&
+        isValidAppSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

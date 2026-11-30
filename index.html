@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <script>
+      (function () {
+        var shouldIgnore = function (msg, src) {
+          return (
+            typeof msg === 'string' &&
+            msg.indexOf('Cannot set property fetch') !== -1 &&
+            typeof src === 'string' &&
+            src.indexOf('chrome-extension://') === 0
+          );
+        };
+        window.addEventListener(
+          'error',
+          function (e) {
+            if (shouldIgnore(e && e.message, e && e.filename)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <link rel="icon" type="image/png" href="/assets/tonight_t_logo.png" />
+    <link rel="apple-touch-icon" href="/assets/tonight_t_logo.png" />
+    <title>TONIGHT — Social Nightlife & Guest-List Platform</title>
+    <meta name="description" content="Find your people. Choose your night. Make it happen. Social nightlife discovery, matching, and guest-list platform." />
+    <meta property="og:title" content="TONIGHT — Social Nightlife & Guest-List Platform" />
+    <meta property="og:description" content="Find your people. Choose your night. Make it happen. Social nightlife discovery, matching, and guest-list platform." />
+    <meta property="og:image" content="/assets/tonight_t_logo.png" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body class="bg-[#06050A] text-[#F5F3FF] antialiased selection:bg-violet-500/30 selection:text-violet-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
