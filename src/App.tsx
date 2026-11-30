@@ -828,10 +828,6 @@ function TonightAppShell() {
                 recommendations={recommendations}
                 onNavigate={handleNavigate}
                 onSelectClub={(club) => updateUserDestination(me.uid, club)}
-                onInspectProfile={(profile) => {
-                  setInspectedProfile(profile);
-                  setTab('swipe');
-                }}
               />
             )}
 

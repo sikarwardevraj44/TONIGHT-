@@ -109,7 +109,7 @@
     },
     "ClubEvent": {
       "title": "ClubEvent",
-      "description": "Nightlife event assigned to a partner club.",
+      "description": "Nightlife event & daily club poster assigned to a partner club.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -117,14 +117,19 @@
         "description": { "type": "string", "maxLength": 500 },
         "clubId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "clubName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "location": { "type": "string", "maxLength": 160 },
         "eventDate": { "type": "string", "minLength": 1, "maxLength": 40 },
         "startTime": { "type": "string", "maxLength": 40 },
+        "visibleFrom": { "type": "string", "maxLength": 20 },
+        "visibleUntil": { "type": "string", "maxLength": 20 },
         "posterUrl": { "type": "string", "maxLength": 550000 },
         "thumbnailUrl": { "type": "string", "maxLength": 550000 },
         "entryFee": { "type": "string", "maxLength": 120 },
         "offerText": { "type": "string", "maxLength": 200 },
         "isPublished": { "type": "boolean" },
         "isFeatured": { "type": "boolean" },
+        "isPinned": { "type": "boolean" },
+        "displayOrder": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

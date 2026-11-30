@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   MapPin,
   Music,
   Phone,
+  Pin,
   ShieldCheck,
   Sparkles,
   Ticket,
@@ -14,6 +15,14 @@ import {
 } from 'lucide-react';
 import { AppSettings, Club, ClubEvent, DEFAULT_APP_SETTINGS, UserProfile } from '../types';
 import { CLUB_DEFAULT_IMAGE, getSafeImageSrc } from '../lib/imageUtils';
+import {
+  formatPosterDateLabel,
+  getLocalDateStr,
+  getPosterLifecycleStatus,
+  isPosterActiveForFeed,
+  sortPostersForFeed,
+} from '../lib/nightlifeService';
+import { PosterDetailModal } from './PosterDetailModal';
 
 interface ClubsViewProps {
   me: UserProfile;
@@ -31,12 +40,24 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
   onSelectClub,
 }) => {
   const activeClubs = clubs.filter((c) => c.isActive);
-  const publishedEvents = events.filter((e) => e.isPublished);
+  const todayStr = getLocalDateStr();
+  const activeClubById = useMemo(
+    () => new Map(activeClubs.map((c) => [c.id, c])),
+    [activeClubs]
+  );
+  const publishedEvents = useMemo(
+    () =>
+      sortPostersForFeed(
+        events.filter((e) => activeClubById.has(e.clubId) && isPosterActiveForFeed(e, todayStr))
+      ),
+    [events, activeClubById, todayStr]
+  );
   const eventsEnabled = settings?.features?.eventsEnabled ?? true;
   const cities = Array.from(new Set(activeClubs.map((c) => c.city))).filter(Boolean);
   const [viewMode, setViewMode] = useState<'clubs' | 'events'>('clubs');
   const [cityFilter, setCityFilter] = useState<string>('ALL');
   const [inspectClub, setInspectClub] = useState<Club | null>(null);
+  const [inspectPoster, setInspectPoster] = useState<ClubEvent | null>(null);
   const [selectingId, setSelectingId] = useState<string | null>(null);
 
   const visibleClubs =
@@ -137,67 +158,89 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {publishedEvents.map((evt) => {
-              const hostClub = activeClubs.find((c) => c.id === evt.clubId);
+              const hostClub = activeClubById.get(evt.clubId) || null;
+              const isTonightEvent = getPosterLifecycleStatus(evt, todayStr) === 'tonight';
+              const readableDate = formatPosterDateLabel(evt.eventDate);
               return (
                 <div
                   key={evt.id}
                   className="rounded-3xl bg-[#100D18] border border-white/10 overflow-hidden flex flex-col justify-between"
                 >
-                  <div>
-                    <div className="relative aspect-[16/10] bg-[#161124]">
-                      <img
-                        src={getSafeImageSrc(evt.posterUrl || evt.thumbnailUrl, CLUB_DEFAULT_IMAGE)}
-                        alt={evt.title}
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-black/30 to-transparent" />
-                      <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-white/15 text-[11px] font-mono-tabular text-violet-200">
-                        {evt.eventDate}
+                  <button
+                    type="button"
+                    onClick={() => setInspectPoster(evt)}
+                    className="group relative aspect-[3/4] bg-[#161124] w-full text-left cursor-pointer overflow-hidden"
+                  >
+                    <img
+                      src={getSafeImageSrc(
+                        evt.posterUrl || evt.thumbnailUrl || hostClub?.coverImage,
+                        CLUB_DEFAULT_IMAGE
+                      )}
+                      alt={evt.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-black/35 to-black/15" />
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+                      {isTonightEvent ? (
+                        <span className="px-2.5 py-1 rounded-md bg-violet-600 text-white text-[10px] font-bold tracking-[0.14em] uppercase">
+                          Tonight
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-md bg-black/75 border border-white/15 text-zinc-200 text-[11px] font-mono-tabular">
+                          {readableDate}
+                        </span>
+                      )}
+                      {evt.isPinned && (
+                        <span className="w-7 h-7 rounded-full bg-black/75 border border-amber-400/40 text-amber-300 flex items-center justify-center">
+                          <Pin className="w-3.5 h-3.5" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="absolute bottom-3 left-4 right-4 space-y-1">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-violet-300 truncate">
+                        {evt.clubName}
+                      </p>
+                      <h2 className="text-xl font-display font-bold text-white leading-tight line-clamp-2">
+                        {evt.title}
+                      </h2>
+                      <p className="text-xs text-zinc-300 font-mono-tabular">
+                        {isTonightEvent ? `Tonight · ${readableDate}` : readableDate}
                         {evt.startTime ? ` · ${evt.startTime}` : ''}
-                      </div>
-                      <div className="absolute bottom-3 left-4 right-4">
-                        <h2 className="text-xl font-display font-bold text-white truncate">
-                          {evt.title}
-                        </h2>
-                        <p className="text-xs text-zinc-300 truncate">{evt.clubName}</p>
-                      </div>
+                      </p>
                     </div>
-                    <div className="p-5 space-y-2 text-xs">
-                      {evt.description && (
-                        <p className="text-zinc-300 leading-relaxed line-clamp-3">
-                          {evt.description}
-                        </p>
+                  </button>
+                  <div className="p-4 space-y-3 text-xs">
+                    {evt.offerText && (
+                      <p className="text-emerald-300 font-medium truncate">{evt.offerText}</p>
+                    )}
+                    <div className="flex items-center gap-2">
+                      {hostClub && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelect(hostClub)}
+                          className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+                            me.selectedClubId === hostClub.id
+                              ? 'bg-violet-600 text-white'
+                              : 'bg-[#1B162B] hover:bg-violet-600 text-zinc-100 border border-violet-500/25'
+                          }`}
+                        >
+                          {me.selectedClubId === hostClub.id
+                            ? 'Chosen Club'
+                            : 'Choose This Club'}
+                        </button>
                       )}
-                      {evt.entryFee && (
-                        <p className="text-zinc-400">
-                          <span className="text-zinc-500">Entry: </span>
-                          {evt.entryFee}
-                        </p>
-                      )}
-                      {evt.offerText && (
-                        <p className="text-emerald-300 font-medium">{evt.offerText}</p>
-                      )}
-                    </div>
-                  </div>
-                  {hostClub && (
-                    <div className="px-5 pb-5">
                       <button
                         type="button"
-                        onClick={() => handleSelect(hostClub)}
-                        className={`w-full min-h-[44px] rounded-xl text-xs font-semibold cursor-pointer ${
-                          me.selectedClubId === hostClub.id
-                            ? 'bg-violet-600 text-white'
-                            : 'bg-[#1B162B] hover:bg-violet-600 text-zinc-100 border border-violet-500/25'
-                        }`}
+                        onClick={() => setInspectPoster(evt)}
+                        className="min-h-[42px] px-3.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium cursor-pointer"
                       >
-                        {me.selectedClubId === hostClub.id
-                          ? `Selected Destination: ${hostClub.name}`
-                          : `Select ${hostClub.name} for Tonight`}
+                        View Poster
                       </button>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}
@@ -485,6 +528,15 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
           </div>
         </div>
       )}
+      {/* Full-Size Poster Detail & Choose Club Modal */}
+      <PosterDetailModal
+        event={inspectPoster}
+        hostClub={inspectPoster ? activeClubById.get(inspectPoster.clubId) || null : null}
+        selectedClubId={me.selectedClubId}
+        accentColor={settings?.accentColor}
+        onClose={() => setInspectPoster(null)}
+        onChooseClub={onSelectClub}
+      />
     </div>
   );
 };

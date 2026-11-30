@@ -961,24 +961,97 @@ export async function deleteClubById(clubId: string): Promise<void> {
   }
 }
 
+export function getLocalDateStr(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function formatPosterDateLabel(dateStr: string): string {
+  const clean = (dateStr || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+  if (!match) return clean;
+  const localDate = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return localDate.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export type PosterLifecycleStatus = 'tonight' | 'upcoming' | 'scheduled' | 'expired' | 'unpublished';
+
+export function getPosterLifecycleStatus(
+  evt: ClubEvent,
+  todayStr = getLocalDateStr()
+): PosterLifecycleStatus {
+  if (!evt.isPublished) return 'unpublished';
+  const visibleFrom = (evt.visibleFrom || '').trim();
+  const visibleUntil = (evt.visibleUntil || '').trim();
+  const effectiveEnd = visibleUntil || evt.eventDate;
+
+  if (effectiveEnd && todayStr > effectiveEnd) return 'expired';
+  if (visibleFrom && todayStr < visibleFrom) return 'scheduled';
+
+  if (evt.eventDate === todayStr) return 'tonight';
+  if (evt.eventDate < todayStr && (!visibleUntil || todayStr <= visibleUntil)) {
+    return 'tonight';
+  }
+  return 'upcoming';
+}
+
+export function isPosterActiveForFeed(evt: ClubEvent, todayStr = getLocalDateStr()): boolean {
+  const status = getPosterLifecycleStatus(evt, todayStr);
+  return status === 'tonight' || status === 'upcoming';
+}
+
+export function sortPostersForFeed(list: ClubEvent[]): ClubEvent[] {
+  return [...list].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+    if (pinDiff !== 0) return pinDiff;
+
+    const featDiff = Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
+    if (featDiff !== 0) return featDiff;
+
+    const orderA = typeof a.displayOrder === 'number' ? a.displayOrder : 100;
+    const orderB = typeof b.displayOrder === 'number' ? b.displayOrder : 100;
+    if (orderA !== orderB) return orderA - orderB;
+
+    const dateCmp = (a.eventDate || '').localeCompare(b.eventDate || '');
+    if (dateCmp !== 0) return dateCmp;
+
+    return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
+  });
+}
+
 export async function upsertEvent(
   eventInput: Omit<ClubEvent, 'id' | 'createdAt' | 'updatedAt'>,
   existingEventId?: string
 ): Promise<string> {
   const id = existingEventId || makeId('evt');
+  const normalizedOrder = Math.max(
+    0,
+    Math.min(9999, Math.round(Number(eventInput.displayOrder ?? 100)))
+  );
   const payload = {
     title: eventInput.title.trim().slice(0, 120),
     description: (eventInput.description || '').trim().slice(0, 500),
     clubId: eventInput.clubId.trim().slice(0, 128),
     clubName: eventInput.clubName.trim().slice(0, 100),
+    location: (eventInput.location || '').trim().slice(0, 160),
     eventDate: eventInput.eventDate.trim().slice(0, 40),
     startTime: (eventInput.startTime || '').trim().slice(0, 40),
+    visibleFrom: (eventInput.visibleFrom || '').trim().slice(0, 20),
+    visibleUntil: (eventInput.visibleUntil || '').trim().slice(0, 20),
     posterUrl: eventInput.posterUrl || '',
     thumbnailUrl: eventInput.thumbnailUrl || '',
     entryFee: (eventInput.entryFee || '').trim().slice(0, 120),
     offerText: (eventInput.offerText || '').trim().slice(0, 200),
     isPublished: Boolean(eventInput.isPublished),
     isFeatured: Boolean(eventInput.isFeatured),
+    isPinned: Boolean(eventInput.isPinned),
+    displayOrder: Number.isFinite(normalizedOrder) ? normalizedOrder : 100,
   };
   try {
     if (existingEventId) {
@@ -997,6 +1070,54 @@ export async function upsertEvent(
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `events/${id}`);
+  }
+}
+
+export async function quickUpdateEvent(
+  eventId: string,
+  patch: Partial<
+    Pick<
+      ClubEvent,
+      'isPublished' | 'isPinned' | 'isFeatured' | 'displayOrder' | 'posterUrl' | 'thumbnailUrl'
+    >
+  >
+): Promise<void> {
+  try {
+    const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (patch.isPublished !== undefined) cleanPatch.isPublished = Boolean(patch.isPublished);
+    if (patch.isPinned !== undefined) cleanPatch.isPinned = Boolean(patch.isPinned);
+    if (patch.isFeatured !== undefined) cleanPatch.isFeatured = Boolean(patch.isFeatured);
+    if (patch.displayOrder !== undefined) {
+      cleanPatch.displayOrder = Math.max(0, Math.min(9999, Math.round(Number(patch.displayOrder))));
+    }
+    if (patch.posterUrl !== undefined) cleanPatch.posterUrl = patch.posterUrl;
+    if (patch.thumbnailUrl !== undefined) cleanPatch.thumbnailUrl = patch.thumbnailUrl;
+
+    await updateDoc(doc(db, 'events', eventId), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `events/${eventId}`);
+  }
+}
+
+export async function swapEventOrder(
+  evtA: ClubEvent,
+  orderA: number,
+  evtB: ClubEvent,
+  orderB: number
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'events', evtA.id), {
+      displayOrder: Math.max(0, Math.min(9999, Math.round(orderA))),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'events', evtB.id), {
+      displayOrder: Math.max(0, Math.min(9999, Math.round(orderB))),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `events/${evtA.id}`);
   }
 }
 
@@ -1036,7 +1157,7 @@ export async function updateGlobalAppSettings(
       clubsSectionTitle: (settings.clubsSectionTitle || 'Featured & Peaking Venues')
         .trim()
         .slice(0, 80),
-      eventsSectionTitle: (settings.eventsSectionTitle || 'Upcoming Nights & Events')
+      eventsSectionTitle: (settings.eventsSectionTitle || "What's On Tonight")
         .trim()
         .slice(0, 80),
       announcements: (settings.announcements || []).slice(0, 5),

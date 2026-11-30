@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Award,
   Ban,
   Building2,
@@ -18,6 +20,7 @@ import {
   Megaphone,
   Palette,
   Phone,
+  Pin,
   Plus,
   RotateCcw,
   Search,
@@ -66,8 +69,14 @@ import {
   deleteClubById,
   deleteEventById,
   exportGuestListCsv,
+  formatPosterDateLabel,
+  getLocalDateStr,
+  getPosterLifecycleStatus,
   logAdminAction,
   promoterRegisterReferralGuest,
+  quickUpdateEvent,
+  sortPostersForFeed,
+  swapEventOrder,
   updateGlobalAppSettings,
   updateGuestListConfirmation,
   upsertAdminRole,
@@ -178,20 +187,26 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const clubCoverInputRef = useRef<HTMLInputElement | null>(null);
   const clubGalleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Event Editor State
+  // Event / Daily Poster Editor State
   const [showEventForm, setShowEventForm] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [evtTitle, setEvtTitle] = useState('');
   const [evtDesc, setEvtDesc] = useState('');
   const [evtClubId, setEvtClubId] = useState('');
-  const [evtDate, setEvtDate] = useState(new Date().toISOString().slice(0, 10));
+  const [evtLocation, setEvtLocation] = useState('');
+  const [evtDate, setEvtDate] = useState(() => getLocalDateStr());
   const [evtStartTime, setEvtStartTime] = useState('10:00 PM');
+  const [evtVisibleFrom, setEvtVisibleFrom] = useState('');
+  const [evtVisibleUntil, setEvtVisibleUntil] = useState(() => getLocalDateStr());
   const [evtPoster, setEvtPoster] = useState('');
   const [evtThumb, setEvtThumb] = useState('');
   const [evtEntryFee, setEvtEntryFee] = useState('Free on guest-list before 11:30 PM');
   const [evtOfferText, setEvtOfferText] = useState('');
   const [evtPublished, setEvtPublished] = useState(true);
   const [evtFeatured, setEvtFeatured] = useState(true);
+  const [evtPinned, setEvtPinned] = useState(false);
+  const [evtOrder, setEvtOrder] = useState(1);
+  const [evtFilter, setEvtFilter] = useState<'all' | 'tonight' | 'upcoming' | 'draft' | 'expired'>('all');
   const evtPosterInputRef = useRef<HTMLInputElement | null>(null);
 
   // User Filter & Detail/Aura Editor State
@@ -455,18 +470,27 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   };
 
   const resetEventForm = () => {
+    const defaultClub = clubs[0] || null;
+    const today = getLocalDateStr();
+    const nextOrder =
+      events.reduce((max, item) => Math.max(max, item.displayOrder ?? 0), 0) + 1;
     setEditingEventId(null);
     setEvtTitle('');
     setEvtDesc('');
-    setEvtClubId(clubs[0]?.id || '');
-    setEvtDate(new Date().toISOString().slice(0, 10));
+    setEvtClubId(defaultClub?.id || '');
+    setEvtLocation(defaultClub ? `${defaultClub.city} · ${defaultClub.address}` : '');
+    setEvtDate(today);
     setEvtStartTime('10:00 PM');
+    setEvtVisibleFrom(today);
+    setEvtVisibleUntil(today);
     setEvtPoster('');
     setEvtThumb('');
     setEvtEntryFee('Free on guest-list before 11:30 PM');
     setEvtOfferText('');
     setEvtPublished(true);
     setEvtFeatured(true);
+    setEvtPinned(false);
+    setEvtOrder(nextOrder);
   };
 
   const handleSaveEvent = async (e: React.FormEvent) => {
@@ -475,9 +499,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     setStatusMsg('');
     const club = clubs.find((c) => c.id === evtClubId);
     if (!evtTitle.trim() || !club || !evtDate.trim()) {
-      setErrorMsg('Event title, assigned club, and date are required.');
+      setErrorMsg('Event name, linked club, and event date are required.');
       return;
     }
+    const resolvedLocation =
+      evtLocation.trim() || `${club.city} · ${club.address}`;
     try {
       const savedId = await upsertEvent(
         {
@@ -485,23 +511,32 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           description: evtDesc.trim(),
           clubId: club.id,
           clubName: club.name,
+          location: resolvedLocation,
           eventDate: evtDate.trim(),
           startTime: evtStartTime.trim(),
+          visibleFrom: evtVisibleFrom.trim(),
+          visibleUntil: evtVisibleUntil.trim() || evtDate.trim(),
           posterUrl: evtPoster,
           thumbnailUrl: evtThumb || evtPoster,
           entryFee: evtEntryFee.trim(),
           offerText: evtOfferText.trim(),
           isPublished: evtPublished,
           isFeatured: evtFeatured,
+          isPinned: evtPinned,
+          displayOrder: Math.max(0, Math.min(9999, Number(evtOrder) || 1)),
         },
         editingEventId || undefined
       );
       audit(editingEventId ? 'event_updated' : 'event_created', 'event', savedId, evtTitle.trim());
-      setStatusMsg(editingEventId ? 'Event updated live.' : 'Event published live.');
+      setStatusMsg(
+        editingEventId
+          ? 'Club poster updated in What’s On Tonight.'
+          : 'Club poster published to What’s On Tonight.'
+      );
       setShowEventForm(false);
       resetEventForm();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save event.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save poster.');
     }
   };
 
@@ -540,7 +575,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const navItems: { id: AdminSection; label: string; allowed: boolean }[] = [
     { id: 'dashboard', label: 'Dashboard', allowed: isAdmin },
     { id: 'clubs', label: 'Clubs', allowed: hasPerm('clubs') },
-    { id: 'events', label: 'Events', allowed: hasPerm('events') },
+    { id: 'events', label: 'Posters & Events', allowed: hasPerm('events') },
     { id: 'users', label: 'Users', allowed: hasPerm('users') },
     { id: 'matches', label: 'Matches', allowed: hasPerm('matches') },
     { id: 'guestlists', label: 'Guest-Lists', allowed: isPromoter || hasPerm('guestlists') },
@@ -1423,250 +1458,551 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         </div>
       )}
 
-      {/* 3. EVENTS MANAGEMENT */}
-      {section === 'events' && hasPerm('events') && (
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-display font-bold text-white">
-              Club Events & Special Nights ({events.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => {
-                resetEventForm();
-                setShowEventForm(true);
-              }}
-              className="min-h-[42px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create Event</span>
-            </button>
-          </div>
+      {/* 3. DAILY CLUB POSTERS & EVENTS (WHAT'S ON TONIGHT) */}
+      {section === 'events' && hasPerm('events') && (() => {
+        const todayStr = getLocalDateStr();
+        const orderedEvents = sortPostersForFeed(events);
+        const filteredEvents = orderedEvents.filter((evt) => {
+          const st = getPosterLifecycleStatus(evt, todayStr);
+          if (evtFilter === 'all') return true;
+          if (evtFilter === 'tonight') return st === 'tonight';
+          if (evtFilter === 'upcoming') return st === 'upcoming';
+          if (evtFilter === 'draft') return st === 'unpublished' || st === 'scheduled';
+          if (evtFilter === 'expired') return st === 'expired';
+          return true;
+        });
 
-          {showEventForm && (
-            <form
-              onSubmit={handleSaveEvent}
-              className="rounded-3xl bg-[#100D18] border border-violet-500/30 p-6 space-y-4 text-xs"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-display font-bold text-white">
-                  {editingEventId ? 'Edit Event' : 'Create Club Event'}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowEventForm(false)}
-                  className="w-8 h-8 rounded-full bg-white/5 text-zinc-300 flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-zinc-400 block mb-1">Event Title *</label>
-                  <input
-                    value={evtTitle}
-                    onChange={(e) => setEvtTitle(e.target.value)}
-                    placeholder="e.g. Midnight Melodic Takeover"
-                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-zinc-400 block mb-1">Assigned Club *</label>
-                  <select
-                    value={evtClubId}
-                    onChange={(e) => setEvtClubId(e.target.value)}
-                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                  >
-                    <option value="">Select Club...</option>
-                    {clubs.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.city})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-zinc-400 block mb-1">Event Date *</label>
-                  <input
-                    type="date"
-                    value={evtDate}
-                    onChange={(e) => setEvtDate(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white font-mono-tabular"
-                  />
-                </div>
-                <div>
-                  <label className="text-zinc-400 block mb-1">Start Time</label>
-                  <input
-                    value={evtStartTime}
-                    onChange={(e) => setEvtStartTime(e.target.value)}
-                    placeholder="10:00 PM"
-                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-zinc-400 block mb-1">Entry Fee</label>
-                  <input
-                    value={evtEntryFee}
-                    onChange={(e) => setEvtEntryFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-zinc-400 block mb-1">Offer / Promotion</label>
-                  <input
-                    value={evtOfferText}
-                    onChange={(e) => setEvtOfferText(e.target.value)}
-                    placeholder="Free drink coupon for TONIGHT duos"
-                    className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                  />
-                </div>
-              </div>
-
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <label className="text-zinc-400 block mb-1">Event Description</label>
-                <textarea
-                  value={evtDesc}
-                  onChange={(e) => setEvtDesc(e.target.value)}
-                  rows={2}
-                  className="w-full p-3 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
-                />
+                <h2 className="text-lg font-display font-bold text-white">
+                  What&apos;s On Tonight — Daily Club Posters ({events.length})
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Upload club night posters, link each poster to a real venue, pin featured nights, and set auto-expiry dates. Deleting a poster keeps the linked club intact.
+                </p>
               </div>
-
-              <div className="flex flex-wrap items-center gap-4">
-                <input
-                  ref={evtPosterInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      const data = await compressImageFile(file);
-                      setEvtPoster(data);
-                      setEvtThumb(data);
-                    }
-                  }}
-                />
-                {getSafeImageSrc(evtPoster) && (
-                  <img
-                    src={getSafeImageSrc(evtPoster)}
-                    alt="Event poster"
-                    className="w-20 h-14 rounded-xl object-cover border border-white/10"
-                  />
-                )}
-                <button
-                  type="button"
-                  onClick={() => evtPosterInputRef.current?.click()}
-                  className="min-h-[40px] px-4 rounded-xl bg-white/5 border border-white/10 text-white font-semibold flex items-center gap-2 cursor-pointer"
-                >
-                  <ImagePlus className="w-4 h-4" />
-                  <span>Upload Poster / Thumbnail</span>
-                </button>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={evtPublished}
-                    onChange={(e) => setEvtPublished(e.target.checked)}
-                    className="w-4 h-4 accent-violet-600"
-                  />
-                  <span className="text-zinc-200">Published Live</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={evtFeatured}
-                    onChange={(e) => setEvtFeatured(e.target.checked)}
-                    className="w-4 h-4 accent-violet-600"
-                  />
-                  <span className="text-zinc-200">Featured</span>
-                </label>
-              </div>
-
               <button
-                type="submit"
-                className="min-h-[44px] px-6 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm cursor-pointer"
+                type="button"
+                onClick={() => {
+                  resetEventForm();
+                  setShowEventForm(true);
+                }}
+                className="min-h-[42px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
               >
-                {editingEventId ? 'Save Event' : 'Publish Event'}
+                <Plus className="w-4 h-4" />
+                <span>Add Night Poster</span>
               </button>
-            </form>
-          )}
-
-          {events.length === 0 ? (
-            <div className="rounded-2xl bg-[#100D18] border border-white/10 p-8 text-center text-xs text-zinc-400">
-              No events created yet. Create an event to showcase upcoming nights in Home & Clubs.
             </div>
-          ) : (
-            <div className="grid md:grid-cols-2 gap-4">
-              {events.map((evt) => (
-                <div
-                  key={evt.id}
-                  className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col justify-between gap-3 text-xs"
-                >
-                  <div className="flex items-start gap-3">
-                    <img
-                      src={getSafeImageSrc(evt.posterUrl || evt.thumbnailUrl, CLUB_DEFAULT_IMAGE)}
-                      alt={evt.title}
-                      className="w-20 h-20 rounded-xl object-cover shrink-0"
+
+            {showEventForm && (
+              <form
+                onSubmit={handleSaveEvent}
+                className="rounded-3xl bg-[#100D18] border border-violet-500/30 p-5 sm:p-6 space-y-5 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-base font-display font-bold text-white">
+                      {editingEventId ? 'Edit / Replace Club Poster' : 'Publish New Night Poster'}
+                    </h3>
+                    <p className="text-[11px] text-zinc-400">
+                      Posters expire automatically from the homepage feed once past their Visibility End Date.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowEventForm(false)}
+                    className="w-8 h-8 rounded-full bg-white/5 text-zinc-300 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid lg:grid-cols-[200px_1fr] gap-5 items-start">
+                  {/* Vertical Poster Artwork Upload / Replace */}
+                  <div className="space-y-2.5">
+                    <input
+                      ref={evtPosterInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          const data = await compressImageFile(file, 1080);
+                          setEvtPoster(data);
+                          setEvtThumb(data);
+                        }
+                        e.target.value = '';
+                      }}
                     />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-display font-bold text-base text-white truncate">
-                          {evt.title}
-                        </h3>
-                        <span
-                          className={`font-semibold shrink-0 ${
-                            evt.isPublished ? 'text-emerald-300' : 'text-zinc-500'
-                          }`}
+                    <div className="relative aspect-[3/4] w-full max-w-[200px] rounded-2xl overflow-hidden bg-[#07050C] border border-white/15 flex items-center justify-center">
+                      {getSafeImageSrc(evtPoster) ? (
+                        <img
+                          src={getSafeImageSrc(evtPoster)}
+                          alt="Club poster preview"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="p-4 text-center space-y-1.5 text-zinc-500">
+                          <ImagePlus className="w-6 h-6 mx-auto text-violet-400" />
+                          <p className="text-[11px] text-zinc-400">3:4 Night Poster</p>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => evtPosterInputRef.current?.click()}
+                        className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>{evtPoster ? 'Replace Image' : 'Upload Poster'}</span>
+                      </button>
+                      {evtPoster && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEvtPoster('');
+                            setEvtThumb('');
+                          }}
+                          className="min-h-[38px] px-3 rounded-xl bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
                         >
-                          {evt.isPublished ? 'Live' : 'Draft'}
-                        </span>
-                      </div>
-                      <p className="text-zinc-400">
-                        {evt.clubName} · {evt.eventDate} {evt.startTime}
-                      </p>
-                      {evt.offerText && <p className="text-violet-300 truncate">{evt.offerText}</p>}
+                          Clear
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingEventId(evt.id);
-                        setEvtTitle(evt.title);
-                        setEvtDesc(evt.description);
-                        setEvtClubId(evt.clubId);
-                        setEvtDate(evt.eventDate);
-                        setEvtStartTime(evt.startTime);
-                        setEvtPoster(evt.posterUrl);
-                        setEvtThumb(evt.thumbnailUrl);
-                        setEvtEntryFee(evt.entryFee);
-                        setEvtOfferText(evt.offerText);
-                        setEvtPublished(evt.isPublished);
-                        setEvtFeatured(evt.isFeatured);
-                        setShowEventForm(true);
-                      }}
-                      className="min-h-[36px] px-3 rounded-lg bg-white/5 text-white cursor-pointer"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await deleteEventById(evt.id);
-                        audit('event_deleted', 'event', evt.id, evt.title);
-                      }}
-                      className="min-h-[36px] px-3 rounded-lg bg-rose-500/15 text-rose-300 ml-auto cursor-pointer"
-                    >
-                      Delete
-                    </button>
+
+                  {/* Poster Fields */}
+                  <div className="space-y-4">
+                    <div className="grid sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Event Name *</label>
+                        <input
+                          value={evtTitle}
+                          onChange={(e) => setEvtTitle(e.target.value)}
+                          placeholder="e.g. Midnight Melodic Takeover"
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Linked Club *</label>
+                        <select
+                          value={evtClubId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            const prevClub = clubs.find((c) => c.id === evtClubId);
+                            const nextClub = clubs.find((c) => c.id === nextId);
+                            setEvtClubId(nextId);
+                            const prevAutoLoc = prevClub
+                              ? `${prevClub.city} · ${prevClub.address}`
+                              : '';
+                            if (nextClub && (!evtLocation.trim() || evtLocation === prevAutoLoc)) {
+                              setEvtLocation(`${nextClub.city} · ${nextClub.address}`);
+                            }
+                          }}
+                          className="w-full min-h-[42px] px-3 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        >
+                          <option value="">Select Partner Club...</option>
+                          {clubs.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.city})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-zinc-400 block mb-1">
+                          Venue Location (auto-filled from club, editable)
+                        </label>
+                        <input
+                          value={evtLocation}
+                          onChange={(e) => setEvtLocation(e.target.value)}
+                          placeholder="e.g. New Delhi · Qutab Institutional Area"
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Event Date *</label>
+                        <input
+                          type="date"
+                          value={evtDate}
+                          onChange={(e) => {
+                            const nextDate = e.target.value;
+                            setEvtDate(nextDate);
+                            if (!evtVisibleUntil || evtVisibleUntil === evtDate) {
+                              setEvtVisibleUntil(nextDate);
+                            }
+                          }}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Start Time</label>
+                        <input
+                          value={evtStartTime}
+                          onChange={(e) => setEvtStartTime(e.target.value)}
+                          placeholder="10:00 PM"
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">
+                          Visible From (optional)
+                        </label>
+                        <input
+                          type="date"
+                          value={evtVisibleFrom}
+                          onChange={(e) => setEvtVisibleFrom(e.target.value)}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">
+                          Auto-Expire After Date (Visible Until)
+                        </label>
+                        <input
+                          type="date"
+                          value={evtVisibleUntil}
+                          onChange={(e) => setEvtVisibleUntil(e.target.value)}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Entry Fee</label>
+                        <input
+                          value={evtEntryFee}
+                          onChange={(e) => setEvtEntryFee(e.target.value)}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-zinc-400 block mb-1">Display Order (1 = First)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={9999}
+                          value={evtOrder}
+                          onChange={(e) => setEvtOrder(Number(e.target.value))}
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white font-mono-tabular"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="text-zinc-400 block mb-1">Offer / Guest-List Note</label>
+                        <input
+                          value={evtOfferText}
+                          onChange={(e) => setEvtOfferText(e.target.value)}
+                          placeholder="Free drink coupon or guest-list access for TONIGHT duos"
+                          className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-zinc-400 block mb-1">Short Description</label>
+                      <textarea
+                        value={evtDesc}
+                        onChange={(e) => setEvtDesc(e.target.value)}
+                        rows={2}
+                        placeholder="DJ lineup, genre vibe, dress notes, or door highlights..."
+                        className="w-full p-3 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-5 pt-1">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={evtPublished}
+                          onChange={(e) => setEvtPublished(e.target.checked)}
+                          className="w-4 h-4 accent-violet-600"
+                        />
+                        <span className="text-zinc-200 font-medium">Published Live</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={evtPinned}
+                          onChange={(e) => setEvtPinned(e.target.checked)}
+                          className="w-4 h-4 accent-amber-500"
+                        />
+                        <span className="text-amber-300 font-medium">Pin to Top</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={evtFeatured}
+                          onChange={(e) => setEvtFeatured(e.target.checked)}
+                          className="w-4 h-4 accent-violet-600"
+                        />
+                        <span className="text-zinc-200">Featured</span>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="submit"
+                        className="min-h-[44px] px-6 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm cursor-pointer"
+                      >
+                        {editingEventId ? 'Save Poster Changes' : 'Publish Poster'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEventForm(false);
+                          resetEventForm();
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-white/5 text-zinc-300 font-semibold text-xs cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 </div>
+              </form>
+            )}
+
+            {/* Status Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {(
+                [
+                  { id: 'all', label: `All Posters (${events.length})` },
+                  {
+                    id: 'tonight',
+                    label: `Tonight (${events.filter((x) => getPosterLifecycleStatus(x, todayStr) === 'tonight').length})`,
+                  },
+                  {
+                    id: 'upcoming',
+                    label: `Upcoming (${events.filter((x) => getPosterLifecycleStatus(x, todayStr) === 'upcoming').length})`,
+                  },
+                  {
+                    id: 'draft',
+                    label: `Draft / Scheduled (${events.filter((x) => {
+                      const s = getPosterLifecycleStatus(x, todayStr);
+                      return s === 'unpublished' || s === 'scheduled';
+                    }).length})`,
+                  },
+                  {
+                    id: 'expired',
+                    label: `Expired (${events.filter((x) => getPosterLifecycleStatus(x, todayStr) === 'expired').length})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setEvtFilter(tab.id)}
+                  className={`min-h-[36px] px-3.5 rounded-xl font-semibold cursor-pointer border ${
+                    evtFilter === tab.id
+                      ? 'bg-violet-600 text-white border-violet-500'
+                      : 'bg-[#100D18] text-zinc-400 border-white/10 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
               ))}
             </div>
-          )}
-        </div>
-      )}
+
+            {filteredEvents.length === 0 ? (
+              <div className="rounded-2xl bg-[#100D18] border border-white/10 p-8 text-center text-xs text-zinc-400">
+                No posters match this filter. Click &quot;Add Night Poster&quot; to publish a club poster to What&apos;s On Tonight.
+              </div>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-4">
+                {filteredEvents.map((evt, idx) => {
+                  const lifecycle = getPosterLifecycleStatus(evt, todayStr);
+                  const statusLabel =
+                    lifecycle === 'tonight'
+                      ? 'LIVE · TONIGHT'
+                      : lifecycle === 'upcoming'
+                        ? 'LIVE · UPCOMING'
+                        : lifecycle === 'scheduled'
+                          ? 'SCHEDULED'
+                          : lifecycle === 'expired'
+                            ? 'EXPIRED · HIDDEN'
+                            : 'UNPUBLISHED';
+                  const statusColor =
+                    lifecycle === 'tonight'
+                      ? 'text-violet-300'
+                      : lifecycle === 'upcoming'
+                        ? 'text-emerald-300'
+                        : lifecycle === 'expired'
+                          ? 'text-rose-300'
+                          : 'text-zinc-400';
+                  const prevEvt = idx > 0 ? filteredEvents[idx - 1] : null;
+                  const nextEvt =
+                    idx < filteredEvents.length - 1 ? filteredEvents[idx + 1] : null;
+
+                  return (
+                    <div
+                      key={evt.id}
+                      className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <img
+                          src={getSafeImageSrc(
+                            evt.posterUrl || evt.thumbnailUrl,
+                            CLUB_DEFAULT_IMAGE
+                          )}
+                          alt={evt.title}
+                          className="w-20 aspect-[3/4] rounded-xl object-cover shrink-0 border border-white/10"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-[11px] font-bold tracking-wider uppercase ${statusColor}`}>
+                              {statusLabel}
+                            </span>
+                            <span className="text-[11px] font-mono-tabular text-zinc-500">
+                              Order #{evt.displayOrder ?? 100}
+                              {evt.isPinned ? ' · PINNED' : ''}
+                            </span>
+                          </div>
+                          <h3 className="font-display font-bold text-base text-white truncate">
+                            {evt.title}
+                          </h3>
+                          <p className="text-zinc-300 font-medium truncate">
+                            {evt.clubName}
+                            {evt.location ? ` · ${evt.location}` : ''}
+                          </p>
+                          <p className="text-zinc-400 font-mono-tabular">
+                            Event: {formatPosterDateLabel(evt.eventDate)}
+                            {evt.startTime ? ` · ${evt.startTime}` : ''}
+                          </p>
+                          <p className="text-[11px] text-zinc-500 font-mono-tabular">
+                            Visible: {evt.visibleFrom || 'Now'} → {evt.visibleUntil || evt.eventDate}
+                          </p>
+                          {evt.offerText && (
+                            <p className="text-violet-300 truncate">{evt.offerText}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/10">
+                        <button
+                          type="button"
+                          disabled={!prevEvt}
+                          onClick={async () => {
+                            if (!prevEvt) return;
+                            const myOrd = evt.displayOrder ?? idx + 1;
+                            const prevOrd = prevEvt.displayOrder ?? idx;
+                            const newMyOrd = prevOrd < myOrd ? prevOrd : Math.max(0, myOrd - 1);
+                            const newPrevOrd = myOrd > prevOrd ? myOrd : prevOrd + 1;
+                            await swapEventOrder(evt, newMyOrd, prevEvt, newPrevOrd);
+                            audit('event_reordered', 'event', evt.id, `Moved up: ${evt.title}`);
+                          }}
+                          title="Move earlier"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-35 text-zinc-200 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!nextEvt}
+                          onClick={async () => {
+                            if (!nextEvt) return;
+                            const myOrd = evt.displayOrder ?? idx + 1;
+                            const nextOrd = nextEvt.displayOrder ?? idx + 2;
+                            const newMyOrd = nextOrd > myOrd ? nextOrd : myOrd + 1;
+                            const newNextOrd = myOrd < nextOrd ? myOrd : Math.max(0, nextOrd - 1);
+                            await swapEventOrder(evt, newMyOrd, nextEvt, newNextOrd);
+                            audit('event_reordered', 'event', evt.id, `Moved down: ${evt.title}`);
+                          }}
+                          title="Move later"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-35 text-zinc-200 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextPinned = !evt.isPinned;
+                            await quickUpdateEvent(evt.id, { isPinned: nextPinned });
+                            audit('event_pin_toggled', 'event', evt.id, `isPinned=${nextPinned}`);
+                          }}
+                          className={`min-h-[34px] px-2.5 rounded-lg font-medium flex items-center gap-1 cursor-pointer ${
+                            evt.isPinned
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          <Pin className="w-3 h-3" />
+                          <span>{evt.isPinned ? 'Unpin' : 'Pin'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextPub = !evt.isPublished;
+                            await quickUpdateEvent(evt.id, { isPublished: nextPub });
+                            audit(
+                              'event_publish_toggled',
+                              'event',
+                              evt.id,
+                              `isPublished=${nextPub}`
+                            );
+                          }}
+                          className={`min-h-[34px] px-2.5 rounded-lg font-medium cursor-pointer ${
+                            evt.isPublished
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-white/5 text-zinc-300'
+                          }`}
+                        >
+                          {evt.isPublished ? 'Unpublish' : 'Publish'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingEventId(evt.id);
+                            setEvtTitle(evt.title);
+                            setEvtDesc(evt.description);
+                            setEvtClubId(evt.clubId);
+                            setEvtLocation(evt.location || '');
+                            setEvtDate(evt.eventDate);
+                            setEvtStartTime(evt.startTime);
+                            setEvtVisibleFrom(evt.visibleFrom || '');
+                            setEvtVisibleUntil(evt.visibleUntil || evt.eventDate);
+                            setEvtPoster(evt.posterUrl);
+                            setEvtThumb(evt.thumbnailUrl);
+                            setEvtEntryFee(evt.entryFee);
+                            setEvtOfferText(evt.offerText);
+                            setEvtPublished(evt.isPublished);
+                            setEvtFeatured(evt.isFeatured);
+                            setEvtPinned(Boolean(evt.isPinned));
+                            setEvtOrder(evt.displayOrder ?? idx + 1);
+                            setShowEventForm(true);
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-white font-medium cursor-pointer"
+                        >
+                          Edit / Replace
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteEventById(evt.id);
+                            audit('event_deleted', 'event', evt.id, evt.title);
+                            setStatusMsg(
+                              `Poster "${evt.title}" deleted. Linked club "${evt.clubName}" remains intact.`
+                            );
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 ml-auto flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 4. USER MANAGEMENT */}
       {section === 'users' && hasPerm('users') && (

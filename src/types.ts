@@ -105,14 +105,19 @@ export interface ClubEvent {
   description: string;
   clubId: string;
   clubName: string;
+  location?: string;
   eventDate: string;
   startTime: string;
+  visibleFrom?: string;
+  visibleUntil?: string;
   posterUrl: string;
   thumbnailUrl: string;
   entryFee: string;
   offerText: string;
   isPublished: boolean;
   isFeatured: boolean;
+  isPinned?: boolean;
+  displayOrder?: number;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -356,7 +361,7 @@ export const DEFAULT_APP_SETTINGS: Omit<AppSettings, 'updatedAt'> = {
   heroSubheadline: 'Find where the energy is tonight.',
   heroBannerUrl: '',
   clubsSectionTitle: 'Featured & Peaking Venues',
-  eventsSectionTitle: 'Upcoming Nights & Events',
+  eventsSectionTitle: "What's On Tonight",
   announcements: [],
   features: {
     discoveryEnabled: true,

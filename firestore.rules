@@ -239,23 +239,30 @@ service cloud.firestore {
           'isPublished', 'isFeatured', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'title', 'description', 'clubId', 'clubName', 'eventDate',
-          'startTime', 'posterUrl', 'thumbnailUrl', 'entryFee', 'offerText',
-          'isPublished', 'isFeatured', 'createdAt', 'updatedAt'
+          'id', 'title', 'description', 'clubId', 'clubName', 'location',
+          'eventDate', 'startTime', 'visibleFrom', 'visibleUntil',
+          'posterUrl', 'thumbnailUrl', 'entryFee', 'offerText',
+          'isPublished', 'isFeatured', 'isPinned', 'displayOrder',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.description is string && data.description.size() <= 500 &&
         isValidId(data.clubId) &&
         data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 100 &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 160)) &&
         data.eventDate is string && data.eventDate.size() >= 1 && data.eventDate.size() <= 40 &&
         data.startTime is string && data.startTime.size() <= 40 &&
+        (!('visibleFrom' in data) || (data.visibleFrom is string && data.visibleFrom.size() <= 20)) &&
+        (!('visibleUntil' in data) || (data.visibleUntil is string && data.visibleUntil.size() <= 20)) &&
         isSafeImageString(data.posterUrl) &&
         isSafeImageString(data.thumbnailUrl) &&
         data.entryFee is string && data.entryFee.size() <= 120 &&
         data.offerText is string && data.offerText.size() <= 200 &&
         data.isPublished is bool &&
         data.isFeatured is bool &&
+        (!('isPinned' in data) || data.isPinned is bool) &&
+        (!('displayOrder' in data) || (data.displayOrder is number && data.displayOrder >= 0 && data.displayOrder <= 9999)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -626,6 +633,7 @@ service cloud.firestore {
       allow update: if isValidId(eventId) && hasAdminPermission('events') &&
         isValidClubEvent(incoming()) &&
         incoming().id == existing().id &&
+        exists(/databases/$(database)/documents/clubs/$(incoming().clubId)) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
 
