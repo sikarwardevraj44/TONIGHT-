@@ -14,6 +14,7 @@ import {
   Eye,
   Flag,
   Flame,
+  Globe,
   ImagePlus,
   KeyRound,
   Lock,
@@ -45,14 +46,21 @@ import {
   Club,
   ClubEnergyStatus,
   ClubEvent,
+  Crew,
+  CrewMember,
   DEFAULT_APP_SETTINGS,
+  FollowRecord,
   GuestListRequest,
   GuestListStatus,
+  JoinRequest,
   MUSIC_GENRE_OPTIONS,
   MatchRecord,
+  Network,
+  NetworkMember,
   PromoterRole,
   ReferralRecord,
   SafetyReport,
+  UserBlockRecord,
   UserPrivate,
   UserProfile,
 } from '../types';
@@ -84,6 +92,12 @@ import {
   upsertEvent,
   upsertPromoter,
 } from '../lib/nightlifeService';
+import {
+  adminUpdateCrewStatus,
+  adminUpdateNetworkStatus,
+  deleteCrewCompletely,
+  deleteNetworkCompletely,
+} from '../lib/networkService';
 
 interface AdminPortalViewProps {
   me: UserProfile;
@@ -104,6 +118,13 @@ interface AdminPortalViewProps {
   promoters: PromoterRole[];
   admins: AdminRole[];
   adminLogs: AdminLog[];
+  networks?: Network[];
+  crews?: Crew[];
+  networkMembers?: NetworkMember[];
+  crewMembers?: CrewMember[];
+  follows?: FollowRecord[];
+  joinRequests?: JoinRequest[];
+  userBlocks?: UserBlockRecord[];
   settings: AppSettings | null;
   onRequestPasscodeUnlock: () => void;
 }
@@ -113,6 +134,7 @@ type AdminSection =
   | 'clubs'
   | 'events'
   | 'users'
+  | 'networks'
   | 'matches'
   | 'guestlists'
   | 'promoters'
@@ -138,6 +160,13 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   promoters,
   admins,
   adminLogs,
+  networks = [],
+  crews = [],
+  networkMembers = [],
+  crewMembers = [],
+  follows = [],
+  joinRequests = [],
+  userBlocks = [],
   settings,
   onRequestPasscodeUnlock,
 }) => {
@@ -219,8 +248,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [editBadges, setEditBadges] = useState('');
   const [editCity, setEditCity] = useState('');
 
-  // Guest-List Filter State
+  // Guest-List & Networks Admin State
   const [glFilter, setGlFilter] = useState<'ALL' | GuestListStatus>('ALL');
+  const [netAdminSearch, setNetAdminSearch] = useState('');
+  const [netAdminTab, setNetAdminTab] = useState<'networks' | 'crews' | 'requests' | 'follows' | 'blocks'>('networks');
 
   // Content & Settings State synced when live settings change
   const [appName, setAppName] = useState(settings?.appName || DEFAULT_APP_SETTINGS.appName);
@@ -547,6 +578,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       !q ||
       u.name.toLowerCase().includes(q) ||
       u.uid.toLowerCase().includes(q) ||
+      (u.tonightId || '').toLowerCase().includes(q) ||
+      (u.username || '').toLowerCase().includes(q) ||
       u.city.toLowerCase().includes(q) ||
       u.selectedClubName.toLowerCase().includes(q) ||
       (pvt?.email || '').toLowerCase().includes(q) ||
@@ -577,6 +610,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     { id: 'clubs', label: 'Clubs', allowed: hasPerm('clubs') },
     { id: 'events', label: 'Posters & Events', allowed: hasPerm('events') },
     { id: 'users', label: 'Users', allowed: hasPerm('users') },
+    { id: 'networks', label: 'Networks & IDs', allowed: hasPerm('users') },
     { id: 'matches', label: 'Matches', allowed: hasPerm('matches') },
     { id: 'guestlists', label: 'Guest-Lists', allowed: isPromoter || hasPerm('guestlists') },
     { id: 'promoters', label: 'Promoters', allowed: isPromoter || hasPerm('promoters') },
@@ -2073,20 +2107,27 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       )}
                     </div>
                     <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <p className="font-display font-bold text-sm text-white truncate">
                           {u.name}, {u.age}
                         </p>
+                        {u.tonightId && (
+                          <span className="text-[10px] font-mono-tabular text-amber-300 bg-amber-500/10 px-1.5 py-0.5 rounded">
+                            {u.tonightId}
+                          </span>
+                        )}
                         {u.isVerified && <ShieldCheck className="w-4 h-4 text-violet-400 shrink-0" />}
                         {u.isFeatured && <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />}
                       </div>
                       <p className="text-xs text-zinc-400 truncate">
+                        {u.username ? `@${u.username} · ` : ''}
                         {u.gender} · {u.city} · Dest: {u.selectedClubName || 'None'} · Aura:{' '}
                         <span className="font-mono-tabular text-violet-300">{u.auraScore}</span>
                       </p>
                       <p className="text-[11px] text-zinc-500 font-mono-tabular truncate">
                         UID: {u.uid.slice(0, 12)} · {pvt?.email || pvt?.phone || 'No contact'} ·{' '}
-                        {u.accountStatus} · {u.discoverable ? 'discoverable' : 'hidden'}
+                        {u.accountStatus} · {u.followerCount ?? 0} followers ·{' '}
+                        {u.isPrivateProfile ? 'private' : 'public'}
                       </p>
                     </div>
                   </div>
@@ -2220,13 +2261,27 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await adminUpdateUserProfile(rep.targetUid, { accountStatus: 'blocked' });
-                          await adminUpdateReport(rep.id, 'resolved', 'User blocked');
-                          audit('report_user_blocked', 'user', rep.targetUid, rep.reason);
+                          if (rep.targetType === 'network') {
+                            await adminUpdateNetworkStatus(rep.targetId, 'suspended');
+                            await adminUpdateReport(rep.id, 'resolved', 'Network suspended');
+                            audit('report_network_suspended', 'network', rep.targetId, rep.reason);
+                          } else if (rep.targetType === 'crew') {
+                            await adminUpdateCrewStatus(rep.targetId, 'suspended');
+                            await adminUpdateReport(rep.id, 'resolved', 'Crew suspended');
+                            audit('report_crew_suspended', 'crew', rep.targetId, rep.reason);
+                          } else {
+                            await adminUpdateUserProfile(rep.targetUid, { accountStatus: 'blocked' });
+                            await adminUpdateReport(rep.id, 'resolved', 'User blocked');
+                            audit('report_user_blocked', 'user', rep.targetUid, rep.reason);
+                          }
                         }}
                         className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
                       >
-                        Block User
+                        {rep.targetType === 'network'
+                          ? 'Suspend Network'
+                          : rep.targetType === 'crew'
+                            ? 'Suspend Crew'
+                            : 'Block User'}
                       </button>
                     </div>
                   </div>
@@ -2259,11 +2314,19 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                     </button>
                   </div>
                   <div className="rounded-2xl bg-[#07050C] border border-white/10 p-4 space-y-1.5">
+                    <p className="text-amber-300 font-mono-tabular font-bold">
+                      TONIGHT ID: {inspectUser.tonightId || 'Pending'}
+                    </p>
                     <p className="text-zinc-400 font-mono-tabular">UID: {inspectUser.uid}</p>
                     <p className="text-zinc-300">Email: {pvt?.email || 'N/A'}</p>
                     <p className="text-zinc-300">Phone: {pvt?.phone || 'N/A'}</p>
                     <p className="text-zinc-300">
-                      Status: {inspectUser.accountStatus} · {inspectUser.nightlifeStatus}
+                      Status: {inspectUser.accountStatus} · {inspectUser.nightlifeStatus} ·{' '}
+                      {inspectUser.isPrivateProfile ? 'Private Profile' : 'Public Profile'}
+                    </p>
+                    <p className="text-zinc-300">
+                      Social: {inspectUser.followerCount ?? 0} followers · {inspectUser.followingCount ?? 0} following ·{' '}
+                      {networkMembers.filter((m) => m.userUid === inspectUser.uid).length} networks
                     </p>
                     <p className="text-zinc-300">
                       Referral Code: <span className="font-mono-tabular">{inspectUser.referralCode}</span>
@@ -2367,6 +2430,277 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           )}
         </div>
       )}
+
+      {/* 4B. NETWORKS, CREWS & PERMANENT UNIQUE IDS */}
+      {section === 'networks' && hasPerm('users') && (() => {
+        const q = netAdminSearch.trim().toLowerCase();
+        const filteredNetworks = networks.filter(
+          (n) =>
+            !q ||
+            n.name.toLowerCase().includes(q) ||
+            n.netId.toLowerCase().includes(q) ||
+            n.city.toLowerCase().includes(q) ||
+            n.ownerTonightId.toLowerCase().includes(q) ||
+            n.ownerName.toLowerCase().includes(q)
+        );
+        const filteredCrews = crews.filter(
+          (c) =>
+            !q ||
+            c.name.toLowerCase().includes(q) ||
+            c.crewId.toLowerCase().includes(q) ||
+            c.networkName.toLowerCase().includes(q) ||
+            c.networkNetId.toLowerCase().includes(q)
+        );
+        const filteredRequests = joinRequests.filter(
+          (r) =>
+            !q ||
+            r.targetName.toLowerCase().includes(q) ||
+            r.targetCode.toLowerCase().includes(q) ||
+            r.applicantName.toLowerCase().includes(q) ||
+            r.applicantTonightId.toLowerCase().includes(q)
+        );
+        const filteredFollows = follows.filter(
+          (f) =>
+            !q ||
+            f.followerName.toLowerCase().includes(q) ||
+            f.followerTonightId.toLowerCase().includes(q) ||
+            f.targetName.toLowerCase().includes(q) ||
+            f.targetCode.toLowerCase().includes(q)
+        );
+
+        return (
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-display font-bold text-white flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-violet-400" />
+                  <span>Networks, Crews &amp; Unique IDs</span>
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Audit NET-XXXXXX &amp; CREW-XXXXXX spaces, member/follower counts, join requests, follows, and blocks.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  value={netAdminSearch}
+                  onChange={(e) => setNetAdminSearch(e.target.value)}
+                  placeholder="Search NET-ID, CREW-ID, TON-ID, or name..."
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#100D18] border border-white/10 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: 'networks', label: `Networks (${filteredNetworks.length})` },
+                { id: 'crews', label: `Crews (${filteredCrews.length})` },
+                { id: 'requests', label: `Join Requests (${filteredRequests.length})` },
+                { id: 'follows', label: `Follows (${filteredFollows.length})` },
+                { id: 'blocks', label: `Blocks (${userBlocks.length})` },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setNetAdminTab(t.id as typeof netAdminTab)}
+                  className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                    netAdminTab === t.id
+                      ? 'bg-violet-600 text-white'
+                      : 'bg-[#100D18] border border-white/10 text-zinc-300'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {netAdminTab === 'networks' && (
+              <div className="space-y-2.5">
+                {filteredNetworks.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No networks found.</p>
+                ) : (
+                  filteredNetworks.map((net) => (
+                    <div
+                      key={net.id}
+                      className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono-tabular font-bold text-[#FACC15]">
+                            {net.netId}
+                          </span>
+                          <span className="text-sm font-display font-bold text-white truncate">
+                            {net.name}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                              net.status === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {net.status}
+                          </span>
+                        </div>
+                        <p className="text-zinc-400">
+                          Owner: {net.ownerName} ({net.ownerTonightId || net.ownerUid.slice(0, 8)}) · {net.city} ·{' '}
+                          {net.visibility} · {net.memberCount} members · {net.followerCount} followers ·{' '}
+                          {crewMembers.filter((cm) => cm.networkId === net.id).length} crew memberships
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextStatus = net.status === 'active' ? 'suspended' : 'active';
+                            await adminUpdateNetworkStatus(net.id, nextStatus);
+                            audit('network_status_changed', 'network', net.id, `${net.netId} -> ${nextStatus}`);
+                            setStatusMsg(`Network ${net.netId} marked ${nextStatus}.`);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-amber-500/15 text-amber-300 font-semibold cursor-pointer"
+                        >
+                          {net.status === 'active' ? 'Suspend' : 'Restore'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteNetworkCompletely(net);
+                            audit('network_deleted', 'network', net.id, `${net.name} (${net.netId})`);
+                            setStatusMsg(`Deleted network ${net.name}.`);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {netAdminTab === 'crews' && (
+              <div className="space-y-2.5">
+                {filteredCrews.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No crews found.</p>
+                ) : (
+                  filteredCrews.map((c) => (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono-tabular font-bold text-violet-300">
+                            {c.crewId}
+                          </span>
+                          <span className="text-sm font-display font-bold text-white truncate">
+                            {c.name}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                              c.status === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {c.status}
+                          </span>
+                        </div>
+                        <p className="text-zinc-400">
+                          Network: {c.networkName} ({c.networkNetId}) · {c.visibility} · {c.memberCount} members ·{' '}
+                          {c.followerCount} followers · {c.adminUids.length} admins
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextStatus = c.status === 'active' ? 'suspended' : 'active';
+                            await adminUpdateCrewStatus(c.id, nextStatus);
+                            audit('crew_status_changed', 'crew', c.id, `${c.crewId} -> ${nextStatus}`);
+                            setStatusMsg(`Crew ${c.crewId} marked ${nextStatus}.`);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-amber-500/15 text-amber-300 font-semibold cursor-pointer"
+                        >
+                          {c.status === 'active' ? 'Suspend' : 'Restore'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const parentNet = networks.find((n) => n.id === c.networkId) || null;
+                            await deleteCrewCompletely(c, parentNet);
+                            audit('crew_deleted', 'crew', c.id, `${c.name} (${c.crewId})`);
+                            setStatusMsg(`Deleted crew ${c.name}.`);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {netAdminTab === 'requests' && (
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {filteredRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="rounded-xl bg-[#100D18] border border-white/10 px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-white">
+                        {req.applicantName} ({req.applicantTonightId || req.applicantUid.slice(0, 8)}) →{' '}
+                        {req.targetName} ({req.targetCode})
+                      </p>
+                      <p className="text-zinc-400">
+                        {req.targetType.toUpperCase()} · Status: {req.status.toUpperCase()}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {netAdminTab === 'follows' && (
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {filteredFollows.map((f) => (
+                  <div
+                    key={f.id}
+                    className="rounded-xl bg-[#100D18] border border-white/10 px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <p className="text-white">
+                      {f.followerName} ({f.followerTonightId || 'User'}) follows{' '}
+                      <strong>{f.targetName}</strong> ({f.targetCode || f.targetType})
+                    </p>
+                    <span className="uppercase text-zinc-400 font-mono-tabular">{f.targetType}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {netAdminTab === 'blocks' && (
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {userBlocks.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No active user block records.</p>
+                ) : (
+                  userBlocks.map((b) => (
+                    <div
+                      key={b.id}
+                      className="rounded-xl bg-[#100D18] border border-white/10 px-4 py-3 text-xs text-zinc-300 font-mono-tabular"
+                    >
+                      Blocker: {b.blockerUid} → Blocked: {b.blockedUid}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 5. MATCH MANAGEMENT */}
       {section === 'matches' && hasPerm('matches') && (

@@ -92,6 +92,15 @@ service cloud.firestore {
       );
     }
 
+    function isValidUniqueCode(val, prefix) {
+      return val is string && val.size() >= 8 && val.size() <= 24 && val.matches('^' + prefix + '-[A-Z0-9]{6,10}$');
+    }
+
+    function isUserBlockedPair(uidA, uidB) {
+      return exists(/databases/$(database)/documents/userBlocks/$(uidA + '_' + uidB)) ||
+        exists(/databases/$(database)/documents/userBlocks/$(uidB + '_' + uidA));
+    }
+
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
@@ -104,13 +113,16 @@ service cloud.firestore {
           'discoverable', 'referralCode', 'referredByCode', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
+          'uid', 'tonightId', 'username', 'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
           'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
           'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl', 'auraScore',
           'auraBadges', 'isVerified', 'isFeatured', 'accountStatus', 'showAura',
-          'discoverable', 'referralCode', 'referredByCode', 'createdAt', 'updatedAt'
+          'discoverable', 'isPrivateProfile', 'followerCount', 'followingCount',
+          'referralCode', 'referredByCode', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
+        (!('tonightId' in data) || isValidUniqueCode(data.tonightId, 'TON')) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.age is number && data.age >= 18 && data.age <= 99 &&
         data.gender in ['Man', 'Woman', 'Non-binary', 'Other'] &&
@@ -133,6 +145,9 @@ service cloud.firestore {
         data.accountStatus in ['active', 'suspended', 'blocked'] &&
         data.showAura is bool &&
         data.discoverable is bool &&
+        (!('isPrivateProfile' in data) || data.isPrivateProfile is bool) &&
+        (!('followerCount' in data) || (data.followerCount is number && data.followerCount >= 0 && data.followerCount <= 10000000)) &&
+        (!('followingCount' in data) || (data.followingCount is number && data.followingCount >= 0 && data.followingCount <= 10000000)) &&
         data.referralCode is string && data.referralCode.size() <= 32 &&
         data.referredByCode is string && data.referredByCode.size() <= 32 &&
         data.createdAt is timestamp &&
@@ -381,7 +396,11 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'userId', 'type', 'title', 'body', 'relatedId', 'read', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.userId) &&
-        data.type in ['match', 'destination', 'confirmation', 'expiry', 'promotion', 'guest_list', 'account'] &&
+        data.type in [
+          'match', 'destination', 'confirmation', 'expiry', 'promotion', 'guest_list', 'account',
+          'follow', 'network_request', 'network_approved', 'network_declined',
+          'crew_request', 'crew_approved', 'crew_declined', 'network_invite'
+        ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
         data.relatedId is string && data.relatedId.size() <= 260 &&
@@ -401,7 +420,7 @@ service cloud.firestore {
         isValidId(data.id) &&
         isValidId(data.reporterUid) &&
         isValidId(data.targetUid) &&
-        data.targetType in ['user', 'match', 'photo'] &&
+        data.targetType in ['user', 'match', 'photo', 'network', 'crew'] &&
         data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 260 &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120 &&
         data.details is string && data.details.size() <= 500 &&
@@ -409,6 +428,191 @@ service cloud.firestore {
         data.adminNote is string && data.adminNote.size() <= 300 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidUniqueIdRecord(data) {
+      return data.keys().hasAll(['code', 'entityType', 'targetId', 'ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'entityType', 'targetId', 'ownerUid', 'createdAt']) &&
+        data.code is string && data.code.size() >= 8 && data.code.size() <= 24 &&
+        data.code.matches('^(TON|NET|CREW)-[A-Z0-9]{6,10}$') &&
+        data.entityType in ['user', 'network', 'crew'] &&
+        isValidId(data.targetId) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNetwork(data) {
+      return data.keys().hasAll([
+          'id', 'netId', 'name', 'description', 'city', 'coverImage', 'avatarImage',
+          'ownerUid', 'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
+          'memberCount', 'followerCount', 'crewCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'netId', 'name', 'description', 'city', 'coverImage', 'avatarImage',
+          'ownerUid', 'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
+          'memberCount', 'followerCount', 'crewCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidUniqueCode(data.netId, 'NET') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        isSafeImageString(data.coverImage) &&
+        isSafeImageString(data.avatarImage) &&
+        isValidId(data.ownerUid) &&
+        data.ownerTonightId is string && data.ownerTonightId.size() <= 24 &&
+        data.ownerName is string && data.ownerName.size() <= 80 &&
+        isSafeImageString(data.ownerPhotoUrl) &&
+        data.visibility in ['public', 'private'] &&
+        data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 1000000 &&
+        data.followerCount is number && data.followerCount >= 0 && data.followerCount <= 10000000 &&
+        data.crewCount is number && data.crewCount >= 0 && data.crewCount <= 10000 &&
+        data.status in ['active', 'suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCrew(data) {
+      return data.keys().hasAll([
+          'id', 'crewId', 'networkId', 'networkNetId', 'networkName', 'name',
+          'description', 'coverImage', 'avatarImage', 'ownerUid', 'adminUids',
+          'visibility', 'memberCount', 'followerCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'crewId', 'networkId', 'networkNetId', 'networkName', 'name',
+          'description', 'coverImage', 'avatarImage', 'ownerUid', 'adminUids',
+          'visibility', 'memberCount', 'followerCount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidUniqueCode(data.crewId, 'CREW') &&
+        isValidId(data.networkId) &&
+        data.networkNetId is string && data.networkNetId.size() <= 24 &&
+        data.networkName is string && data.networkName.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 400 &&
+        isSafeImageString(data.coverImage) &&
+        isSafeImageString(data.avatarImage) &&
+        isValidId(data.ownerUid) &&
+        data.adminUids is list && data.adminUids.size() <= 10 &&
+        (data.adminUids.size() == 0 || data.adminUids[0] is string) &&
+        data.visibility in ['public', 'private'] &&
+        data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 1000000 &&
+        data.followerCount is number && data.followerCount >= 0 && data.followerCount <= 10000000 &&
+        data.status in ['active', 'suspended'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNetworkMember(data) {
+      return data.keys().hasAll([
+          'id', 'networkId', 'networkNetId', 'userUid', 'userTonightId',
+          'userName', 'userPhotoUrl', 'role', 'status', 'joinedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'networkId', 'networkNetId', 'networkVisibility', 'ownerUid',
+          'userUid', 'userTonightId', 'userName', 'userPhotoUrl', 'role', 'status', 'joinedAt'
+        ]) &&
+        isValidCompositeId(data.id) &&
+        isValidId(data.networkId) &&
+        data.networkNetId is string && data.networkNetId.size() <= 24 &&
+        (!('networkVisibility' in data) || data.networkVisibility in ['public', 'private']) &&
+        (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
+        isValidId(data.userUid) &&
+        data.userTonightId is string && data.userTonightId.size() <= 24 &&
+        data.userName is string && data.userName.size() <= 80 &&
+        isSafeImageString(data.userPhotoUrl) &&
+        data.role in ['owner', 'admin', 'member'] &&
+        data.status == 'approved' &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidCrewMember(data) {
+      return data.keys().hasAll([
+          'id', 'crewId', 'crewCode', 'networkId', 'userUid', 'userTonightId',
+          'userName', 'userPhotoUrl', 'role', 'status', 'joinedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'crewId', 'crewCode', 'networkId', 'networkVisibility', 'ownerUid',
+          'userUid', 'userTonightId', 'userName', 'userPhotoUrl', 'role', 'status', 'joinedAt'
+        ]) &&
+        isValidCompositeId(data.id) &&
+        isValidId(data.crewId) &&
+        data.crewCode is string && data.crewCode.size() <= 24 &&
+        isValidId(data.networkId) &&
+        (!('networkVisibility' in data) || data.networkVisibility in ['public', 'private']) &&
+        (!('ownerUid' in data) || isValidId(data.ownerUid)) &&
+        isValidId(data.userUid) &&
+        data.userTonightId is string && data.userTonightId.size() <= 24 &&
+        data.userName is string && data.userName.size() <= 80 &&
+        isSafeImageString(data.userPhotoUrl) &&
+        data.role in ['owner', 'admin', 'member'] &&
+        data.status == 'approved' &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidFollowRecord(data) {
+      return data.keys().hasAll([
+          'id', 'followerUid', 'followerTonightId', 'followerName', 'followerPhotoUrl',
+          'targetType', 'targetId', 'targetCode', 'targetName', 'targetOwnerUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'followerUid', 'followerTonightId', 'followerName', 'followerPhotoUrl',
+          'targetType', 'targetId', 'targetCode', 'targetName', 'targetOwnerUid', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() >= 3 && data.id.size() <= 300 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isValidId(data.followerUid) &&
+        data.followerTonightId is string && data.followerTonightId.size() <= 24 &&
+        data.followerName is string && data.followerName.size() <= 80 &&
+        isSafeImageString(data.followerPhotoUrl) &&
+        data.targetType in ['user', 'network', 'crew'] &&
+        isValidId(data.targetId) &&
+        data.targetCode is string && data.targetCode.size() <= 24 &&
+        data.targetName is string && data.targetName.size() <= 80 &&
+        isValidId(data.targetOwnerUid) &&
+        !(data.targetType == 'user' && data.followerUid == data.targetId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidJoinRequest(data) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'targetCode', 'targetName', 'networkId',
+          'ownerUid', 'applicantUid', 'applicantTonightId', 'applicantName',
+          'applicantPhotoUrl', 'message', 'status', 'reviewedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'targetCode', 'targetName', 'networkId',
+          'ownerUid', 'applicantUid', 'applicantTonightId', 'applicantName',
+          'applicantPhotoUrl', 'message', 'status', 'reviewedByUid', 'reviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 3 && data.id.size() <= 300 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.targetType in ['network', 'crew'] &&
+        isValidId(data.targetId) &&
+        data.targetCode is string && data.targetCode.size() <= 24 &&
+        data.targetName is string && data.targetName.size() <= 80 &&
+        isValidId(data.networkId) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.applicantUid) &&
+        data.applicantTonightId is string && data.applicantTonightId.size() <= 24 &&
+        data.applicantName is string && data.applicantName.size() <= 80 &&
+        isSafeImageString(data.applicantPhotoUrl) &&
+        data.message is string && data.message.size() <= 240 &&
+        data.status in ['pending', 'approved', 'declined', 'cancelled'] &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        (!('reviewerUids' in data) || (data.reviewerUids is list && data.reviewerUids.size() <= 12)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserBlockRecord(data) {
+      return data.keys().hasAll(['id', 'blockerUid', 'blockedUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'blockerUid', 'blockedUid', 'createdAt']) &&
+        isValidCompositeId(data.id) &&
+        isValidId(data.blockerUid) &&
+        isValidId(data.blockedUid) &&
+        data.blockerUid != data.blockedUid &&
+        data.createdAt is timestamp;
     }
 
     function isValidAdminRole(data) {
@@ -495,6 +699,7 @@ service cloud.firestore {
       allow create: if isValidId(uid) && isSignedIn() && isOwner(uid) &&
         isValidUserProfile(incoming()) &&
         incoming().uid == uid &&
+        (!('tonightId' in incoming()) || existsAfter(/databases/$(database)/documents/uniqueIds/$(incoming().tonightId))) &&
         incoming().isVerified == false &&
         incoming().isFeatured == false &&
         incoming().accountStatus == 'active' &&
@@ -507,7 +712,8 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
+        incoming().updatedAt == request.time &&
+        (!('tonightId' in existing()) || existing().tonightId == '' || incoming().tonightId == existing().tonightId) && (
           hasAdminPermission('users') || (
             isOwner(uid) &&
             existing().accountStatus == 'active' &&
@@ -515,13 +721,35 @@ service cloud.firestore {
             incoming().isFeatured == existing().isFeatured &&
             incoming().accountStatus == existing().accountStatus &&
             incoming().auraScore == existing().auraScore &&
-            incoming().auraBadges == existing().auraBadges &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
-              'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
-              'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl',
-              'showAura', 'discoverable', 'updatedAt'
-            ])
+            incoming().auraBadges == existing().auraBadges && (
+              (
+                (!('tonightId' in existing()) || existing().tonightId == '') &&
+                'tonightId' in incoming() &&
+                existsAfter(/databases/$(database)/documents/uniqueIds/$(incoming().tonightId)) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['tonightId', 'updatedAt'])
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'username', 'name', 'age', 'gender', 'city', 'bio', 'musicPreferences',
+                  'nightlifeVibe', 'crewMode', 'nightlifeStatus', 'selectedClubId',
+                  'selectedClubName', 'primaryPhotoId', 'primaryPhotoUrl',
+                  'showAura', 'discoverable', 'isPrivateProfile', 'followingCount', 'updatedAt'
+                ])
+              )
+            )
+          ) || (
+            existing().accountStatus == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) && (
+              (
+                incoming().followerCount == existing().get('followerCount', 0) + 1 &&
+                !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_user_' + uid)) &&
+                existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_user_' + uid))
+              ) || (
+                incoming().followerCount == existing().get('followerCount', 0) - 1 &&
+                incoming().followerCount >= 0 &&
+                exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_user_' + uid)) &&
+                !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_user_' + uid))
+              )
+            )
           )
         );
 
@@ -821,6 +1049,34 @@ service cloud.firestore {
             incoming().type in ['match', 'destination', 'confirmation', 'guest_list'] &&
             incoming().relatedId.size() > 0 &&
             existsAfter(/databases/$(database)/documents/matches/$(incoming().relatedId))
+          ) ||
+          (
+            incoming().type == 'follow' &&
+            incoming().relatedId.size() > 0 &&
+            (
+              existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_user_' + incoming().userId)) ||
+              existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + incoming().relatedId)) ||
+              existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_crew_' + incoming().relatedId))
+            )
+          ) ||
+          (
+            incoming().type in ['network_request', 'crew_request'] &&
+            incoming().relatedId.size() > 0 &&
+            (
+              existsAfter(/databases/$(database)/documents/joinRequests/$('network_' + incoming().relatedId + '_' + request.auth.uid)) ||
+              existsAfter(/databases/$(database)/documents/joinRequests/$('crew_' + incoming().relatedId + '_' + request.auth.uid))
+            )
+          ) ||
+          (
+            incoming().type in ['network_approved', 'network_declined', 'crew_approved', 'crew_declined', 'network_invite'] &&
+            incoming().relatedId.size() > 0 &&
+            (
+              (exists(/databases/$(database)/documents/networks/$(incoming().relatedId)) &&
+                get(/databases/$(database)/documents/networks/$(incoming().relatedId)).data.ownerUid == request.auth.uid) ||
+              (exists(/databases/$(database)/documents/crews/$(incoming().relatedId)) &&
+                (get(/databases/$(database)/documents/crews/$(incoming().relatedId)).data.ownerUid == request.auth.uid ||
+                 request.auth.uid in get(/databases/$(database)/documents/crews/$(incoming().relatedId)).data.adminUids))
+            )
           )
         );
 
@@ -900,6 +1156,409 @@ service cloud.firestore {
         isValidAppSettings(incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Networks, Crews, Permanent Unique IDs, Follows & Join Requests
+    // -------------------------------------------------------------------------
+
+    match /uniqueIds/{code} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        !exists(/databases/$(database)/documents/uniqueIds/$(code)) &&
+        isValidUniqueIdRecord(incoming()) &&
+        incoming().code == code &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if hasAdminPermission('users');
+    }
+
+    match /networks/{networkId} {
+      allow get: if isValidId(networkId) && isSignedIn() && (
+        resource == null ||
+        resource.data.status == 'active' ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'active' ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(networkId) && isSignedIn() &&
+        isValidNetwork(incoming()) &&
+        incoming().id == networkId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().memberCount == 1 &&
+        incoming().followerCount == 0 &&
+        incoming().crewCount == 0 &&
+        existsAfter(/databases/$(database)/documents/uniqueIds/$(incoming().netId)) &&
+        existsAfter(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(networkId) && isSignedIn() &&
+        isValidNetwork(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().netId == existing().netId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('users') || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'city', 'coverImage', 'avatarImage',
+              'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
+              'memberCount', 'crewCount', 'updatedAt'
+            ])
+          ) || (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) && (
+              (
+                incoming().followerCount == existing().followerCount + 1 &&
+                !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
+                existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+              ) || (
+                incoming().followerCount == existing().followerCount - 1 &&
+                incoming().followerCount >= 0 &&
+                exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
+                !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+              )
+            )
+          ) || (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            incoming().memberCount == existing().memberCount - 1 &&
+            incoming().memberCount >= 0 &&
+            exists(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid)) &&
+            !existsAfter(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid))
+          )
+        );
+
+      allow delete: if isValidId(networkId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || hasAdminPermission('users')
+      );
+    }
+
+    match /crews/{crewId} {
+      allow get: if isValidId(crewId) && isSignedIn() && (
+        resource == null ||
+        resource.data.status == 'active' ||
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid in resource.data.adminUids ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'active' ||
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid in resource.data.adminUids ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(crewId) && isSignedIn() &&
+        isValidCrew(incoming()) &&
+        incoming().id == crewId &&
+        incoming().ownerUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/networks/$(incoming().networkId)) &&
+        get(/databases/$(database)/documents/networks/$(incoming().networkId)).data.ownerUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().memberCount == 1 &&
+        incoming().followerCount == 0 &&
+        existsAfter(/databases/$(database)/documents/uniqueIds/$(incoming().crewId)) &&
+        existsAfter(/databases/$(database)/documents/crewMembers/$(crewId + '_' + request.auth.uid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(crewId) && isSignedIn() &&
+        isValidCrew(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().crewId == existing().crewId &&
+        incoming().networkId == existing().networkId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('users') || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'coverImage', 'avatarImage', 'networkName',
+              'adminUids', 'visibility', 'memberCount', 'updatedAt'
+            ])
+          ) || (
+            request.auth.uid in existing().adminUids &&
+            existing().status == 'active' &&
+            incoming().status == existing().status &&
+            incoming().adminUids == existing().adminUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'coverImage', 'avatarImage', 'visibility', 'memberCount', 'updatedAt'
+            ])
+          ) || (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) && (
+              (
+                incoming().followerCount == existing().followerCount + 1 &&
+                !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_crew_' + crewId)) &&
+                existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_crew_' + crewId))
+              ) || (
+                incoming().followerCount == existing().followerCount - 1 &&
+                incoming().followerCount >= 0 &&
+                exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_crew_' + crewId)) &&
+                !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_crew_' + crewId))
+              )
+            )
+          ) || (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            incoming().memberCount == existing().memberCount - 1 &&
+            incoming().memberCount >= 0 &&
+            exists(/databases/$(database)/documents/crewMembers/$(crewId + '_' + request.auth.uid)) &&
+            !existsAfter(/databases/$(database)/documents/crewMembers/$(crewId + '_' + request.auth.uid))
+          )
+        );
+
+      allow delete: if isValidId(crewId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid || hasAdminPermission('users')
+      );
+    }
+
+    match /networkMembers/{memberId} {
+      allow get: if isValidCompositeId(memberId) && isSignedIn() && (
+        resource == null ||
+        resource.data.networkVisibility == 'public' ||
+        resource.data.userUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        exists(/databases/$(database)/documents/networkMembers/$(resource.data.networkId + '_' + request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.networkVisibility == 'public' ||
+        resource.data.userUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(memberId) && isSignedIn() &&
+        isValidNetworkMember(incoming()) &&
+        incoming().id == memberId &&
+        memberId == (incoming().networkId + '_' + incoming().userUid) &&
+        incoming().status == 'approved' &&
+        incoming().joinedAt == request.time && (
+          hasAdminPermission('users') || (
+            incoming().userUid == request.auth.uid &&
+            incoming().role == 'owner' &&
+            existsAfter(/databases/$(database)/documents/networks/$(incoming().networkId))
+          ) || (
+            exists(/databases/$(database)/documents/networks/$(incoming().networkId)) &&
+            get(/databases/$(database)/documents/networks/$(incoming().networkId)).data.ownerUid == request.auth.uid &&
+            !isUserBlockedPair(request.auth.uid, incoming().userUid)
+          )
+        );
+
+      allow update: if isValidCompositeId(memberId) && isSignedIn() &&
+        isValidNetworkMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().networkId == existing().networkId &&
+        incoming().userUid == existing().userUid && (
+          hasAdminPermission('users') || (
+            exists(/databases/$(database)/documents/networks/$(existing().networkId)) &&
+            get(/databases/$(database)/documents/networks/$(existing().networkId)).data.ownerUid == request.auth.uid
+          )
+        );
+
+      allow delete: if isValidCompositeId(memberId) && isSignedIn() && (
+        hasAdminPermission('users') ||
+        (existing().userUid == request.auth.uid && existing().role != 'owner') ||
+        (exists(/databases/$(database)/documents/networks/$(existing().networkId)) &&
+          get(/databases/$(database)/documents/networks/$(existing().networkId)).data.ownerUid == request.auth.uid &&
+          existing().userUid != request.auth.uid)
+      );
+    }
+
+    match /crewMembers/{memberId} {
+      allow get: if isValidCompositeId(memberId) && isSignedIn() && (
+        resource == null ||
+        resource.data.networkVisibility == 'public' ||
+        resource.data.userUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        exists(/databases/$(database)/documents/crewMembers/$(resource.data.crewId + '_' + request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.networkVisibility == 'public' ||
+        resource.data.userUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(memberId) && isSignedIn() &&
+        isValidCrewMember(incoming()) &&
+        incoming().id == memberId &&
+        memberId == (incoming().crewId + '_' + incoming().userUid) &&
+        incoming().status == 'approved' &&
+        incoming().joinedAt == request.time && (
+          hasAdminPermission('users') || (
+            incoming().userUid == request.auth.uid &&
+            incoming().role == 'owner' &&
+            existsAfter(/databases/$(database)/documents/crews/$(incoming().crewId))
+          ) || (
+            exists(/databases/$(database)/documents/crews/$(incoming().crewId)) &&
+            (
+              get(/databases/$(database)/documents/crews/$(incoming().crewId)).data.ownerUid == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/crews/$(incoming().crewId)).data.adminUids
+            ) &&
+            !isUserBlockedPair(request.auth.uid, incoming().userUid)
+          )
+        );
+
+      allow update: if isValidCompositeId(memberId) && isSignedIn() &&
+        isValidCrewMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().crewId == existing().crewId &&
+        incoming().userUid == existing().userUid && (
+          hasAdminPermission('users') || (
+            exists(/databases/$(database)/documents/crews/$(existing().crewId)) &&
+            get(/databases/$(database)/documents/crews/$(existing().crewId)).data.ownerUid == request.auth.uid
+          )
+        );
+
+      allow delete: if isValidCompositeId(memberId) && isSignedIn() && (
+        hasAdminPermission('users') ||
+        (existing().userUid == request.auth.uid && existing().role != 'owner') ||
+        (exists(/databases/$(database)/documents/crews/$(existing().crewId)) &&
+          (
+            get(/databases/$(database)/documents/crews/$(existing().crewId)).data.ownerUid == request.auth.uid ||
+            request.auth.uid in get(/databases/$(database)/documents/crews/$(existing().crewId)).data.adminUids
+          ) &&
+          existing().userUid != request.auth.uid)
+      );
+    }
+
+    match /follows/{followId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        resource.data.followerUid == request.auth.uid ||
+        resource.data.targetOwnerUid == request.auth.uid ||
+        resource.data.targetType in ['user', 'network', 'crew'] ||
+        isAdmin()
+      );
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidFollowRecord(incoming()) &&
+        incoming().id == followId &&
+        followId == (incoming().followerUid + '_' + incoming().targetType + '_' + incoming().targetId) &&
+        incoming().followerUid == request.auth.uid &&
+        !isUserBlockedPair(request.auth.uid, incoming().targetOwnerUid) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && (
+        existing().followerUid == request.auth.uid || hasAdminPermission('users')
+      );
+    }
+
+    match /joinRequests/{requestId} {
+      allow get: if isSignedIn() && (
+        resource == null ||
+        resource.data.applicantUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.targetType == 'crew' &&
+          exists(/databases/$(database)/documents/crews/$(resource.data.targetId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/crews/$(resource.data.targetId)).data.adminUids) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.applicantUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid in resource.data.get('reviewerUids', []) ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidJoinRequest(incoming()) &&
+        incoming().id == requestId &&
+        requestId == (incoming().targetType + '_' + incoming().targetId + '_' + incoming().applicantUid) &&
+        incoming().applicantUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().reviewedByUid == '' &&
+        !isUserBlockedPair(request.auth.uid, incoming().ownerUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidJoinRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().targetType == existing().targetType &&
+        incoming().targetId == existing().targetId &&
+        incoming().networkId == existing().networkId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('users') || (
+            // Applicant can re-request after declined/cancelled OR cancel pending
+            existing().applicantUid == request.auth.uid && (
+              (existing().status == 'pending' && incoming().status == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().status in ['declined', 'cancelled'] && incoming().status == 'pending' &&
+                !isUserBlockedPair(request.auth.uid, existing().ownerUid) &&
+                incoming().reviewedByUid == '' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'message', 'applicantName', 'applicantPhotoUrl', 'applicantTonightId', 'reviewedByUid', 'reviewerUids', 'updatedAt']))
+            )
+          ) || (
+            // Owner or crew admin can approve/decline pending request
+            existing().status == 'pending' &&
+            incoming().status in ['approved', 'declined'] &&
+            incoming().reviewedByUid == request.auth.uid && (
+              existing().ownerUid == request.auth.uid ||
+              (existing().targetType == 'crew' &&
+                exists(/databases/$(database)/documents/crews/$(existing().targetId)) &&
+                request.auth.uid in get(/databases/$(database)/documents/crews/$(existing().targetId)).data.adminUids)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && (
+        existing().applicantUid == request.auth.uid ||
+        existing().ownerUid == request.auth.uid ||
+        hasAdminPermission('users')
+      );
+    }
+
+    match /userBlocks/{blockId} {
+      allow get: if isValidCompositeId(blockId) && isSignedIn() && (
+        resource == null ||
+        resource.data.blockerUid == request.auth.uid ||
+        resource.data.blockedUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.blockerUid == request.auth.uid ||
+        resource.data.blockedUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(blockId) && isSignedIn() &&
+        isValidUserBlockRecord(incoming()) &&
+        incoming().id == blockId &&
+        blockId == (incoming().blockerUid + '_' + incoming().blockedUid) &&
+        incoming().blockerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidCompositeId(blockId) && isSignedIn() && (
+        existing().blockerUid == request.auth.uid || hasAdminPermission('users')
+      );
     }
   }
 }

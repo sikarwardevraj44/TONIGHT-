@@ -1,28 +1,46 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { deleteUser, reload, sendEmailVerification, signOut, User } from 'firebase/auth';
 import {
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Disc3,
   Edit3,
+  Flame,
+  Globe,
+  Headphones,
   ImagePlus,
+  Lock,
   LogOut,
   MapPin,
+  Music,
   Pencil,
+  QrCode,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
+  Users,
+  Zap,
 } from 'lucide-react';
 import {
   AppSettings,
   AppTab,
   Club,
+  Crew,
+  CrewMember,
   CrewMode,
   DEFAULT_APP_SETTINGS,
+  FollowRecord,
   GenderOption,
   MUSIC_GENRE_OPTIONS,
   NIGHTLIFE_VIBE_OPTIONS,
+  Network,
+  NetworkMember,
   NightlifeStatus,
   UserPhoto,
   UserPrivate,
@@ -41,6 +59,8 @@ import {
   updateUserNightlifeStatus,
   uploadUserPhoto,
 } from '../lib/nightlifeService';
+import { fetchUserFollowersAndFollowing } from '../lib/networkService';
+import { QrShareModal } from './QrShareModal';
 
 interface ProfileViewProps {
   authUser: User;
@@ -49,11 +69,19 @@ interface ProfileViewProps {
   photos: UserPhoto[];
   clubs: Club[];
   usersById: Record<string, UserProfile>;
+  networks?: Network[];
+  crews?: Crew[];
+  networkMembers?: NetworkMember[];
+  crewMembers?: CrewMember[];
   isAdmin: boolean;
   isPromoter: boolean;
   settings: AppSettings | null;
   onNavigate: (tab: AppTab) => void;
+  onOpenNetwork?: (network: Network) => void;
+  onOpenCrew?: (crew: Crew) => void;
 }
+
+const GENRE_THEME_ICONS = [Disc3, Headphones, Sparkles, Flame, Zap, Music];
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   authUser,
@@ -62,16 +90,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   photos,
   clubs,
   usersById,
+  networks = [],
+  crews = [],
+  networkMembers = [],
+  crewMembers = [],
   isAdmin,
   isPromoter,
   settings,
   onNavigate,
+  onOpenNetwork,
+  onOpenCrew,
 }) => {
   const minAge = settings?.minAge || DEFAULT_APP_SETTINGS.minAge;
   const auraEnabled = settings?.features?.auraScoreEnabled ?? true;
   const referralsEnabled = settings?.features?.referralsEnabled ?? true;
+
   const [section, setSection] = useState<'overview' | 'edit' | 'photos' | 'settings'>('overview');
+  const [heroPhotoIdx, setHeroPhotoIdx] = useState(0);
+  const [copiedId, setCopiedId] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+
+  const [followModal, setFollowModal] = useState<'followers' | 'following' | null>(null);
+  const [followersList, setFollowersList] = useState<FollowRecord[]>([]);
+  const [followingList, setFollowingList] = useState<FollowRecord[]>([]);
+  const [loadingFollows, setLoadingFollows] = useState(false);
+
   const [name, setName] = useState(me.name);
+  const [username, setUsername] = useState(me.username || '');
   const [age, setAge] = useState(String(me.age));
   const [gender, setGender] = useState<GenderOption>(me.gender);
   const [city, setCity] = useState(me.city);
@@ -81,6 +126,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [crewMode, setCrewMode] = useState<CrewMode>(me.crewMode);
   const [nightlifeStatus, setNightlifeStatus] = useState<NightlifeStatus>(me.nightlifeStatus);
   const [selectedClubId, setSelectedClubId] = useState(me.selectedClubId);
+  const [isPrivateProfile, setIsPrivateProfile] = useState(Boolean(me.isPrivateProfile));
+
   const [saving, setSaving] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -92,8 +139,58 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const replacePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [replacingPhoto, setReplacingPhoto] = useState<UserPhoto | null>(null);
 
+  useEffect(() => {
+    setHeroPhotoIdx(0);
+  }, [photos.length, me.primaryPhotoUrl]);
+
   const activeClubs = clubs.filter((c) => c.isActive);
   const currentClub = activeClubs.find((c) => c.id === me.selectedClubId) || null;
+
+  const galleryUrls =
+    photos.length > 0
+      ? photos.map((p) => getSafeImageSrc(p.imageData)).filter(Boolean)
+      : [getSafeImageSrc(me.primaryPhotoUrl)].filter(Boolean);
+  const activeHeroUrl =
+    galleryUrls[Math.min(heroPhotoIdx, Math.max(0, galleryUrls.length - 1))] || '';
+
+  const myJoinedNetworks = networks.filter(
+    (n) =>
+      n.status === 'active' &&
+      (n.ownerUid === me.uid ||
+        networkMembers.some((m) => m.networkId === n.id && m.userUid === me.uid))
+  );
+  const myJoinedCrews = crews.filter(
+    (c) =>
+      c.status === 'active' &&
+      (c.ownerUid === me.uid ||
+        crewMembers.some((m) => m.crewId === c.id && m.userUid === me.uid))
+  );
+
+  const handleOpenFollowModal = async (mode: 'followers' | 'following') => {
+    setFollowModal(mode);
+    setLoadingFollows(true);
+    try {
+      const res = await fetchUserFollowersAndFollowing(me.uid);
+      setFollowersList(res.followers);
+      setFollowingList(res.following);
+    } catch {
+      setFollowersList([]);
+      setFollowingList([]);
+    } finally {
+      setLoadingFollows(false);
+    }
+  };
+
+  const handleCopyTonightId = async () => {
+    if (!me.tonightId) return;
+    try {
+      await navigator.clipboard.writeText(me.tonightId);
+      setCopiedId(true);
+      window.setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      // Clipboard blocked
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,6 +212,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           provider: myPrivate?.authProvider || 'google',
         },
         {
+          username,
           name,
           age: parsedAge,
           gender,
@@ -128,6 +226,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           selectedClubName: club?.name || '',
           showAura: me.showAura,
           discoverable: me.discoverable,
+          isPrivateProfile,
         },
         me,
         myPrivate,
@@ -219,16 +318,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 pb-8 max-w-4xl mx-auto">
+    <div className="space-y-6 pb-8 max-w-5xl mx-auto">
       {/* Header & Section Tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">Profile</h1>
+          {me.tonightId && (
+            <button
+              type="button"
+              onClick={handleCopyTonightId}
+              className="min-h-[34px] px-3 rounded-xl bg-[#100D18] border border-amber-400/35 text-xs font-mono-tabular font-semibold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>{me.tonightId}</span>
+              {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+          )}
           {(isAdmin || isPromoter) && (
             <button
               type="button"
               onClick={() => onNavigate('admin')}
-              className="min-h-[36px] px-3.5 rounded-xl bg-violet-600/20 border border-violet-400/40 text-xs font-semibold text-violet-200 flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[34px] px-3.5 rounded-xl bg-violet-600/20 border border-violet-400/40 text-xs font-semibold text-violet-200 flex items-center gap-1.5 cursor-pointer"
             >
               <Shield className="w-3.5 h-3.5" />
               <span>{isAdmin ? 'TONIGHT OS' : 'Promoter Desk'}</span>
@@ -270,76 +379,282 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
-      {/* OVERVIEW */}
+      {/* CREATIVE BUMBLE-INSPIRED EDITORIAL OVERVIEW */}
       {section === 'overview' && (
-        <div className="grid md:grid-cols-12 gap-5">
-          <div className="md:col-span-7 rounded-3xl bg-[#100D18] border border-violet-500/20 p-6 sm:p-8 text-center space-y-5">
-            <div className="relative w-28 h-28 mx-auto rounded-full p-1 bg-gradient-to-tr from-violet-500 via-fuchsia-500 to-amber-400">
-              <div className="w-full h-full rounded-full overflow-hidden bg-[#07050C]">
-                {getSafeImageSrc(me.primaryPhotoUrl) ? (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Full-Bleed Stepped Portrait Showcase (Zero cluttered text over face) */}
+          <div className="lg:col-span-7 space-y-4">
+            <div className="rounded-[32px] bg-[#100D18] border border-violet-500/25 overflow-hidden shadow-2xl">
+              {/* Full-Size Portrait Carousel */}
+              <div className="relative aspect-[3/4] sm:aspect-[4/5] w-full bg-[#07050C] overflow-hidden">
+                {activeHeroUrl ? (
                   <img
-                    src={getSafeImageSrc(me.primaryPhotoUrl)}
-                    alt={me.name}
+                    src={activeHeroUrl}
+                    alt={`${me.name} portrait`}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center font-display font-bold text-3xl text-violet-300">
-                    {me.name.slice(0, 1).toUpperCase()}
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-gradient-to-br from-violet-950/60 via-[#090710] to-amber-950/30">
+                    <div className="w-24 h-24 rounded-full bg-white/5 border border-white/10 flex items-center justify-center font-display font-bold text-4xl text-violet-300">
+                      {me.name.slice(0, 1).toUpperCase()}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSection('photos')}
+                      className="min-h-[40px] px-4 rounded-xl bg-violet-600 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Add Profile Photo
+                    </button>
+                  </div>
+                )}
+
+                {/* Top Bumble-Style Story Segment Bars */}
+                {galleryUrls.length > 0 && (
+                  <div className="absolute top-3.5 inset-x-4 flex items-center gap-1.5 z-10">
+                    {galleryUrls.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setHeroPhotoIdx(idx)}
+                        aria-label={`View photo ${idx + 1}`}
+                        className={`h-1.5 flex-1 rounded-full cursor-pointer transition-all ${
+                          idx === heroPhotoIdx ? 'bg-[#FACC15] shadow-[0_0_8px_rgba(250,204,21,0.8)]' : 'bg-white/30 hover:bg-white/50'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Subtle Top Corner QR Share + Photo Count Controls */}
+                <div className="absolute top-7 right-4 flex items-center gap-2 z-10">
+                  {me.tonightId && (
+                    <button
+                      type="button"
+                      onClick={() => setShareOpen(true)}
+                      className="w-10 h-10 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-white flex items-center justify-center cursor-pointer hover:bg-black/85"
+                      aria-label="Share TONIGHT Profile & QR"
+                    >
+                      <QrCode className="w-4 h-4 text-[#FACC15]" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSection('photos')}
+                    className="h-10 px-3 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer hover:bg-black/85"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-violet-300" />
+                    <span className="font-mono-tabular">{photos.length}</span>
+                  </button>
+                </div>
+
+                {/* Left/Right Tap Navigation Arrows */}
+                {galleryUrls.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeroPhotoIdx((i) => (i - 1 + galleryUrls.length) % galleryUrls.length)
+                      }
+                      className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm border border-white/15 text-white flex items-center justify-center cursor-pointer hover:bg-black/75"
+                      aria-label="Previous image"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHeroPhotoIdx((i) => (i + 1) % galleryUrls.length)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm border border-white/15 text-white flex items-center justify-center cursor-pointer hover:bg-black/75"
+                      aria-label="Next image"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Clean Stepped Editorial Identity Panel Anchored Below the Portrait */}
+              <div className="relative bg-gradient-to-b from-[#151023] via-[#100D18] to-[#0B0812] p-5 sm:p-6 border-t border-violet-500/20 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-white">
+                        {me.name}, <span className="font-mono-tabular">{me.age}</span>
+                      </h2>
+                      {me.isVerified && (
+                        <ShieldCheck className="w-5 h-5 text-[#FACC15] shrink-0" />
+                      )}
+                      {me.isPrivateProfile && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300 bg-white/5 border border-white/10 px-2 py-0.5 rounded-lg">
+                          <Lock className="w-3 h-3" />
+                          <span>Private</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-zinc-400">
+                      {me.username ? `@${me.username} · ` : ''}
+                      {me.gender} · {me.city} · {me.crewMode}
+                    </p>
+                  </div>
+
+                  {/* Primary Action CTA Band */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSection('edit')}
+                      className="min-h-[42px] px-4 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit Card</span>
+                    </button>
+                    {me.tonightId && (
+                      <button
+                        type="button"
+                        onClick={() => setShareOpen(true)}
+                        className="min-h-[42px] px-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <QrCode className="w-3.5 h-3.5 text-violet-300" />
+                        <span>Share</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Social & Network Pulse Strip */}
+                <div className="grid grid-cols-4 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFollowModal('followers')}
+                    className="rounded-2xl bg-[#07050C] border border-white/10 hover:border-violet-400/40 p-3 text-center cursor-pointer"
+                  >
+                    <p className="text-base sm:text-lg font-display font-bold text-white font-mono-tabular">
+                      {me.followerCount ?? 0}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Followers</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFollowModal('following')}
+                    className="rounded-2xl bg-[#07050C] border border-white/10 hover:border-violet-400/40 p-3 text-center cursor-pointer"
+                  >
+                    <p className="text-base sm:text-lg font-display font-bold text-white font-mono-tabular">
+                      {me.followingCount ?? 0}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Following</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('networks')}
+                    className="rounded-2xl bg-[#07050C] border border-white/10 hover:border-violet-400/40 p-3 text-center cursor-pointer"
+                  >
+                    <p className="text-base sm:text-lg font-display font-bold text-violet-300 font-mono-tabular">
+                      {myJoinedNetworks.length}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Networks</p>
+                  </button>
+                  <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 text-center">
+                    <p className="text-base sm:text-lg font-display font-bold text-[#FACC15] font-mono-tabular">
+                      {auraEnabled && me.showAura ? me.auraScore : '—'}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Aura</p>
+                  </div>
+                </div>
+
+                {/* Editorial Bio */}
+                {me.bio && (
+                  <div className="rounded-2xl bg-[#07050C]/80 border border-white/10 p-4 space-y-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+                      TONIGHT PROMPT
+                    </p>
+                    <p className="text-sm text-zinc-200 leading-relaxed">{me.bio}</p>
+                  </div>
+                )}
+
+                {/* Creative Circular Sound & Vibe Matrix */}
+                <div className="space-y-3 pt-1">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
+                      SOUND &amp; VIBE THEMES
+                    </p>
+                    <span className="text-xs font-medium text-violet-300">{me.nightlifeVibe}</span>
+                  </div>
+
+                  {me.musicPreferences.length > 0 ? (
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                      {me.musicPreferences.slice(0, 6).map((genre, idx) => {
+                        const Icon = GENRE_THEME_ICONS[idx % GENRE_THEME_ICONS.length];
+                        const isOdd = idx % 2 === 1;
+                        return (
+                          <div
+                            key={genre}
+                            className="flex flex-col items-center gap-1.5 text-center"
+                          >
+                            <div
+                              className={`w-12 h-12 rounded-full flex items-center justify-center border ${
+                                isOdd
+                                  ? 'bg-gradient-to-br from-[#FACC15]/20 to-amber-500/10 border-[#FACC15]/35 text-[#FACC15]'
+                                  : 'bg-gradient-to-br from-violet-600/30 to-fuchsia-600/15 border-violet-400/35 text-violet-200'
+                              }`}
+                            >
+                              <Icon className="w-5 h-5" />
+                            </div>
+                            <span className="text-[11px] font-medium text-zinc-300 leading-tight line-clamp-1">
+                              {genre}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-zinc-500">
+                      Add your favourite music genres in Edit Profile to light up your soundboard.
+                    </p>
+                  )}
+
+                  {me.auraBadges.length > 0 && (
+                    <p className="text-xs text-amber-300/90 pt-1">
+                      Badges: {me.auraBadges.join(' · ')}
+                    </p>
+                  )}
+                </div>
+
+                {/* Strip Thumbnails for Remaining Photos */}
+                {galleryUrls.length > 1 && (
+                  <div className="pt-2 border-t border-white/10">
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {galleryUrls.map((url, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setHeroPhotoIdx(idx)}
+                          className={`w-14 h-16 rounded-xl overflow-hidden shrink-0 border-2 cursor-pointer transition-all ${
+                            idx === heroPhotoIdx
+                              ? 'border-[#FACC15] scale-[1.03]'
+                              : 'border-white/10 opacity-70 hover:opacity-100'
+                          }`}
+                        >
+                          <img src={url} alt="" className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                      {photos.length < 6 && (
+                        <button
+                          type="button"
+                          onClick={() => setSection('photos')}
+                          className="w-14 h-16 rounded-xl border border-dashed border-violet-400/40 bg-violet-500/10 text-violet-300 flex flex-col items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <ImagePlus className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-center gap-2">
-                <h2 className="text-2xl font-display font-bold tracking-tight uppercase">
-                  {me.name}, {me.age}
-                </h2>
-                {me.isVerified && <ShieldCheck className="w-5 h-5 text-violet-400" />}
-              </div>
-              <p className="text-xs text-zinc-400">
-                {me.gender} · {me.city} · {me.crewMode}
-                {auraEnabled && me.showAura ? ` · Aura Score: ${me.auraScore}` : ''}
-              </p>
-              {me.auraBadges.length > 0 && (
-                <p className="text-xs font-medium text-violet-300">
-                  {me.auraBadges.join(' · ')}
-                </p>
-              )}
-            </div>
-
-            {me.bio && (
-              <p className="text-sm text-zinc-300 max-w-md mx-auto leading-relaxed">{me.bio}</p>
-            )}
-
-            <div className="pt-3 border-t border-white/10 space-y-2">
-              <p className="text-xs text-zinc-400">
-                {me.musicPreferences.join(' · ') || 'No music genres set'}
-              </p>
-              <p className="text-xs font-medium text-violet-300">{me.nightlifeVibe}</p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setSection('edit')}
-                className="min-h-[42px] px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>Edit Profile</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSection('photos')}
-                className="min-h-[42px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Manage Photos ({photos.length})</span>
-              </button>
-            </div>
           </div>
 
-          <div className="md:col-span-5 space-y-5">
+          {/* Right Column: Destination, Networks & Crews, Status, Session & Verification */}
+          <div className="lg:col-span-5 space-y-5">
             {/* MY TONIGHT DESTINATION */}
             <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 space-y-4">
               <p className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -379,6 +694,88 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </button>
             </div>
 
+            {/* MY NETWORKS & CREWS SUMMARY */}
+            <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold tracking-wider text-zinc-400 uppercase flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-violet-400" />
+                  <span>MY NETWORKS &amp; CREWS</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('networks')}
+                  className="text-xs font-semibold text-violet-300 hover:text-violet-200 cursor-pointer"
+                >
+                  Open Hub
+                </button>
+              </div>
+
+              {myJoinedNetworks.length === 0 && myJoinedCrews.length === 0 ? (
+                <p className="text-xs text-zinc-400">
+                  Discover or build your own nightlife Network and Crews to organize your crowd.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {myJoinedNetworks.slice(0, 3).map((net) => (
+                    <button
+                      key={net.id}
+                      type="button"
+                      onClick={() => {
+                        if (onOpenNetwork) onOpenNetwork(net);
+                        else onNavigate('networks');
+                      }}
+                      className="w-full rounded-2xl bg-[#07050C] hover:bg-white/5 border border-white/10 p-3 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                          {getSafeImageSrc(net.avatarImage || net.coverImage) ? (
+                            <img
+                              src={getSafeImageSrc(net.avatarImage || net.coverImage)}
+                              alt={net.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-xs font-bold text-violet-300">
+                              {net.name.slice(0, 1)}
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{net.name}</p>
+                          <p className="text-[11px] font-mono-tabular text-zinc-400">
+                            {net.netId} · {net.memberCount} members
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-violet-300">Open</span>
+                    </button>
+                  ))}
+
+                  {myJoinedCrews.slice(0, 2).map((crew) => (
+                    <button
+                      key={crew.id}
+                      type="button"
+                      onClick={() => {
+                        if (onOpenCrew) onOpenCrew(crew);
+                        else onNavigate('networks');
+                      }}
+                      className="w-full rounded-2xl bg-[#07050C] hover:bg-white/5 border border-white/10 p-2.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Users className="w-4 h-4 text-[#FACC15] shrink-0" />
+                        <span className="text-xs font-medium text-zinc-200 truncate">
+                          {crew.name}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono-tabular text-[#FACC15] shrink-0">
+                        {crew.crewId}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Live Nightlife Status */}
             <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 space-y-3">
               <p className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -399,7 +796,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </select>
               {referralsEnabled && (
                 <p className="text-[11px] text-zinc-500">
-                  Your referral code: <span className="font-mono-tabular text-violet-300">{me.referralCode}</span>
+                  Referral code: <span className="font-mono-tabular text-violet-300">{me.referralCode}</span>
                 </p>
               )}
             </div>
@@ -583,6 +980,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
               />
             </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1.5">Username (searchable)</label>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                maxLength={40}
+                placeholder="e.g. aarav.nights"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+              />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1.5">Age (18+)</label>
@@ -704,6 +1112,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             />
           </div>
 
+          <label className="flex items-center justify-between gap-4 rounded-2xl bg-[#07050C] border border-white/10 px-4 py-3 text-xs cursor-pointer">
+            <span className="text-zinc-200">
+              Private Profile (hide bio, destination &amp; network list from non-followers; still reachable via exact TONIGHT ID)
+            </span>
+            <input
+              type="checkbox"
+              checked={isPrivateProfile}
+              onChange={(e) => setIsPrivateProfile(e.target.checked)}
+              className="w-5 h-5 accent-violet-600"
+            />
+          </label>
+
           <button
             type="submit"
             disabled={saving}
@@ -720,11 +1140,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <div className="space-y-5">
           {myPrivate && (
             <>
-              {/* Privacy */}
               <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-6 space-y-4">
                 <h2 className="text-lg font-display font-bold text-white">Privacy Settings</h2>
                 <div className="space-y-3 text-sm">
                   {[
+                    {
+                      label: 'Private Profile (followers only for details & networks)',
+                      checked: Boolean(me.isPrivateProfile),
+                      onToggle: () =>
+                        updatePrivacyAndNotifications(
+                          me.uid,
+                          { isPrivateProfile: !me.isPrivateProfile },
+                          {}
+                        ),
+                    },
                     {
                       label: 'Show profile in Swipe Discovery',
                       checked: me.discoverable,
@@ -741,7 +1170,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       label: 'Show City on profile',
                       checked: myPrivate.privacyShowCity,
                       onToggle: () =>
-                        updatePrivacyAndNotifications(me.uid, {}, { privacyShowCity: !myPrivate.privacyShowCity }),
+                        updatePrivacyAndNotifications(
+                          me.uid,
+                          {},
+                          { privacyShowCity: !myPrivate.privacyShowCity }
+                        ),
                     },
                     {
                       label: 'Show selected destination to discovery',
@@ -767,13 +1200,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               </div>
 
-              {/* Notifications */}
               <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-6 space-y-4">
                 <h2 className="text-lg font-display font-bold text-white">Notification Settings</h2>
                 <div className="space-y-3 text-sm">
                   {[
-                    { key: 'notifyMatches' as const, label: 'New match alerts' },
-                    { key: 'notifyDestination' as const, label: 'Partner destination selection' },
+                    { key: 'notifyMatches' as const, label: 'New match & social follow alerts' },
+                    { key: 'notifyDestination' as const, label: 'Partner destination & network activity' },
                     { key: 'notifyExpiry' as const, label: '24-hour match expiry reminders' },
                     { key: 'notifyGuestList' as const, label: 'Guest-list confirmation updates' },
                     { key: 'notifyPromotions' as const, label: 'Club promotions & special nights' },
@@ -793,7 +1225,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               </div>
 
-              {/* Blocked Users */}
               <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-6 space-y-3">
                 <h2 className="text-lg font-display font-bold text-white">Blocked Users</h2>
                 {myPrivate.blockedUserIds.length === 0 ? (
@@ -823,16 +1254,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </>
           )}
 
-          {/* Safety & Community Guidelines */}
           <div className="rounded-3xl bg-[#100D18] border border-white/10 p-6 space-y-2">
-            <h2 className="text-base font-display font-bold text-white">Trust, Safety & Emergency</h2>
+            <h2 className="text-base font-display font-bold text-white">Trust, Safety &amp; Emergency</h2>
             <p className="text-xs text-zinc-400 leading-relaxed">
               {settings?.communityGuidelines || DEFAULT_APP_SETTINGS.communityGuidelines}{' '}
               {settings?.emergencyHelpText || DEFAULT_APP_SETTINGS.emergencyHelpText}
             </p>
           </div>
 
-          {/* Account Actions */}
           <div className="rounded-3xl bg-[#100D18] border border-rose-500/20 p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <button
@@ -876,6 +1305,65 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Followers / Following Modal */}
+      {followModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-3xl bg-[#100D18] border border-violet-500/30 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-display font-bold text-white uppercase tracking-wide">
+                {followModal === 'followers' ? 'Your Followers' : 'Following'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFollowModal(null)}
+                className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            {loadingFollows ? (
+              <p className="text-xs text-zinc-400 py-6 text-center">Loading...</p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {(followModal === 'followers' ? followersList : followingList).length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-6 text-center">No entries yet.</p>
+                ) : (
+                  (followModal === 'followers' ? followersList : followingList).map((row) => (
+                    <div
+                      key={row.id}
+                      className="rounded-2xl bg-[#07050C] border border-white/10 p-3 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-white truncate">
+                          {followModal === 'followers' ? row.followerName : row.targetName}
+                        </p>
+                        <p className="text-[11px] font-mono-tabular text-zinc-400">
+                          {followModal === 'followers' ? row.followerTonightId : row.targetCode}
+                        </p>
+                      </div>
+                      <span className="text-[10px] uppercase text-violet-300 shrink-0">
+                        {followModal === 'followers' ? 'Follower' : row.targetType}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {me.tonightId && (
+        <QrShareModal
+          open={shareOpen}
+          entityType="profile"
+          code={me.tonightId}
+          title={me.name}
+          subtitle={me.city}
+          onClose={() => setShareOpen(false)}
+        />
       )}
     </div>
   );

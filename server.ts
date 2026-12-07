@@ -191,6 +191,45 @@ async function resolveCallerIdentity(
   return { uid: 'passcode_admin', email: '' };
 }
 
+async function resolveFirebaseBearerIdentity(
+  req: Request
+): Promise<{ uid: string; email: string } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length < 20) return null;
+  if (!adminAuth) return null;
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    return { uid: decoded.uid, email: decoded.email || '' };
+  } catch {
+    return null;
+  }
+}
+
+const ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const mintedIdsCache = new Set<string>();
+
+export function generateCryptoUniqueId(entityType: 'user' | 'network' | 'crew'): string {
+  const prefix = entityType === 'user' ? 'TON' : entityType === 'network' ? 'NET' : 'CREW';
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+    }
+    const code = `${prefix}-${suffix}`;
+    if (!mintedIdsCache.has(code)) {
+      mintedIdsCache.add(code);
+      return code;
+    }
+  }
+  const extra = crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
+  const fallbackCode = `${prefix}-${extra}`;
+  mintedIdsCache.add(fallbackCode);
+  return fallbackCode;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -198,6 +237,36 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  app.post('/api/ids/mint', async (req: Request, res: Response) => {
+    const identity = await resolveFirebaseBearerIdentity(req);
+    if (!identity) {
+      res.status(401).json({ error: 'Authenticated Firebase ID token required to mint permanent IDs.' });
+      return;
+    }
+
+    const rawType = typeof req.body?.entityType === 'string' ? req.body.entityType.trim() : '';
+    if (rawType !== 'user' && rawType !== 'network' && rawType !== 'crew') {
+      res.status(400).json({ error: 'entityType must be user, network, or crew.' });
+      return;
+    }
+
+    const code = generateCryptoUniqueId(rawType);
+    const issuedAt = Date.now();
+    const signature = crypto
+      .createHmac('sha256', SESSION_SIGNING_SECRET)
+      .update(`${rawType}:${code}:${identity.uid}:${issuedAt}`)
+      .digest('hex');
+
+    res.json({
+      ok: true,
+      code,
+      entityType: rawType,
+      issuedByUid: identity.uid,
+      issuedAt,
+      signature,
+    });
   });
 
   app.get('/api/admin/status', (req: Request, res: Response) => {

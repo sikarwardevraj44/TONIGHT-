@@ -6,6 +6,8 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tonightId": { "type": "string", "maxLength": 24, "pattern": "^TON-[A-Z0-9]{6,10}$" },
+        "username": { "type": "string", "maxLength": 40 },
         "name": { "type": "string", "minLength": 1, "maxLength": 80 },
         "age": { "type": "number" },
         "gender": { "type": "string", "enum": ["Man", "Woman", "Non-binary", "Other"] },
@@ -26,6 +28,9 @@
         "accountStatus": { "type": "string", "enum": ["active", "suspended", "blocked"] },
         "showAura": { "type": "boolean" },
         "discoverable": { "type": "boolean" },
+        "isPrivateProfile": { "type": "boolean" },
+        "followerCount": { "type": "number" },
+        "followingCount": { "type": "number" },
         "referralCode": { "type": "string", "maxLength": 32 },
         "referredByCode": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -229,7 +234,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "type": { "type": "string", "enum": ["match", "destination", "confirmation", "expiry", "promotion", "guest_list", "account"] },
+        "type": { "type": "string", "enum": ["match", "destination", "confirmation", "expiry", "promotion", "guest_list", "account", "follow", "network_request", "network_approved", "network_declined", "crew_request", "crew_approved", "crew_declined", "network_invite"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "body": { "type": "string", "minLength": 1, "maxLength": 300 },
         "relatedId": { "type": "string", "maxLength": 260 },
@@ -240,13 +245,13 @@
     },
     "Report": {
       "title": "Report",
-      "description": "Trust & safety user or match moderation report.",
+      "description": "Trust & safety user, match, photo, network, or crew moderation report.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "targetType": { "type": "string", "enum": ["user", "match", "photo"] },
+        "targetType": { "type": "string", "enum": ["user", "match", "photo", "network", "crew"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 260 },
         "reason": { "type": "string", "minLength": 1, "maxLength": 120 },
         "details": { "type": "string", "maxLength": 500 },
@@ -332,6 +337,166 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["maxActiveMatches", "heroHeadline", "heroSubheadline", "announcements", "updatedAt"]
+    },
+    "UniqueIdRecord": {
+      "title": "UniqueIdRecord",
+      "description": "Immutable permanent unique code reservation (TON-XXXXXX, NET-XXXXXX, CREW-XXXXXX).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^(TON|NET|CREW)-[A-Z0-9]{6,10}$" },
+        "entityType": { "type": "string", "enum": ["user", "network", "crew"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "entityType", "targetId", "ownerUid", "createdAt"]
+    },
+    "Network": {
+      "title": "Network",
+      "description": "Social nightlife network with Crowd Circle Grid and crews.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "netId": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^NET-[A-Z0-9]{6,10}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "coverImage": { "type": "string", "maxLength": 550000 },
+        "avatarImage": { "type": "string", "maxLength": 550000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerTonightId": { "type": "string", "maxLength": 24 },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "ownerPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "memberCount": { "type": "number" },
+        "followerCount": { "type": "number" },
+        "crewCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "netId", "name", "city", "ownerUid", "visibility", "memberCount", "followerCount", "crewCount", "status", "createdAt", "updatedAt"]
+    },
+    "Crew": {
+      "title": "Crew",
+      "description": "Sub-group crew inside a TONIGHT network.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "crewId": { "type": "string", "minLength": 9, "maxLength": 24, "pattern": "^CREW-[A-Z0-9]{6,10}$" },
+        "networkId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "networkNetId": { "type": "string", "maxLength": 24 },
+        "networkName": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 400 },
+        "coverImage": { "type": "string", "maxLength": 550000 },
+        "avatarImage": { "type": "string", "maxLength": 550000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "adminUids": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "memberCount": { "type": "number" },
+        "followerCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "crewId", "networkId", "name", "ownerUid", "adminUids", "visibility", "memberCount", "followerCount", "status", "createdAt", "updatedAt"]
+    },
+    "NetworkMember": {
+      "title": "NetworkMember",
+      "description": "Approved network member record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "networkId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "networkNetId": { "type": "string", "maxLength": 24 },
+        "networkVisibility": { "type": "string", "enum": ["public", "private"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userTonightId": { "type": "string", "maxLength": 24 },
+        "userName": { "type": "string", "maxLength": 80 },
+        "userPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "status": { "type": "string", "enum": ["approved"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "networkId", "userUid", "role", "status", "joinedAt"]
+    },
+    "CrewMember": {
+      "title": "CrewMember",
+      "description": "Approved crew member record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "crewId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "crewCode": { "type": "string", "maxLength": 24 },
+        "networkId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "networkVisibility": { "type": "string", "enum": ["public", "private"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userTonightId": { "type": "string", "maxLength": 24 },
+        "userName": { "type": "string", "maxLength": 80 },
+        "userPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "status": { "type": "string", "enum": ["approved"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "crewId", "networkId", "userUid", "role", "status", "joinedAt"]
+    },
+    "FollowRecord": {
+      "title": "FollowRecord",
+      "description": "Follower relationship for users, networks, or crews.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "followerTonightId": { "type": "string", "maxLength": 24 },
+        "followerName": { "type": "string", "maxLength": 80 },
+        "followerPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "targetType": { "type": "string", "enum": ["user", "network", "crew"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetCode": { "type": "string", "maxLength": 24 },
+        "targetName": { "type": "string", "maxLength": 80 },
+        "targetOwnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "followerUid", "targetType", "targetId", "targetOwnerUid", "createdAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Membership join request for a network or crew.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "targetType": { "type": "string", "enum": ["network", "crew"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetCode": { "type": "string", "maxLength": 24 },
+        "targetName": { "type": "string", "maxLength": 80 },
+        "networkId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "applicantTonightId": { "type": "string", "maxLength": 24 },
+        "applicantName": { "type": "string", "maxLength": 80 },
+        "applicantPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "message": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined", "cancelled"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetType", "targetId", "networkId", "ownerUid", "applicantUid", "status", "createdAt", "updatedAt"]
+    },
+    "UserBlockRecord": {
+      "title": "UserBlockRecord",
+      "description": "Deterministic block relationship enforced in rules and queries.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "blockerUid", "blockedUid", "createdAt"]
     }
   },
   "firestore": {
@@ -349,6 +514,14 @@
     "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "TONIGHT Super Admin & delegated admin roles" },
     "/adminLogs/{logId}": { "schema": { "$ref": "#/entities/AdminLog" }, "description": "Admin login history and audit logs" },
     "/promoters/{uid}": { "schema": { "$ref": "#/entities/PromoterRole" }, "description": "Authorized club promoters" },
-    "/appSettings/{settingId}": { "schema": { "$ref": "#/entities/AppSettings" }, "description": "Global platform configuration, theme, WhatsApp, and feature flags" }
+    "/appSettings/{settingId}": { "schema": { "$ref": "#/entities/AppSettings" }, "description": "Global platform configuration, theme, WhatsApp, and feature flags" },
+    "/uniqueIds/{code}": { "schema": { "$ref": "#/entities/UniqueIdRecord" }, "description": "Permanent unique identity registry (TON-*, NET-*, CREW-*)" },
+    "/networks/{networkId}": { "schema": { "$ref": "#/entities/Network" }, "description": "User-owned social nightlife networks" },
+    "/crews/{crewId}": { "schema": { "$ref": "#/entities/Crew" }, "description": "Sub-group crews within networks" },
+    "/networkMembers/{memberId}": { "schema": { "$ref": "#/entities/NetworkMember" }, "description": "Approved network memberships" },
+    "/crewMembers/{memberId}": { "schema": { "$ref": "#/entities/CrewMember" }, "description": "Approved crew memberships" },
+    "/follows/{followId}": { "schema": { "$ref": "#/entities/FollowRecord" }, "description": "Follow relationships across users, networks, and crews" },
+    "/joinRequests/{requestId}": { "schema": { "$ref": "#/entities/JoinRequest" }, "description": "Join requests for networks and crews" },
+    "/userBlocks/{blockId}": { "schema": { "$ref": "#/entities/UserBlockRecord" }, "description": "Safety blocks enforced across follows and join requests" }
   }
 }

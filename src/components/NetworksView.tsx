@@ -1,0 +1,1166 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Clock,
+  Globe,
+  ImagePlus,
+  Lock,
+  Plus,
+  Search,
+  Sparkles,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  Crew,
+  CrewMember,
+  EntityVisibility,
+  FollowRecord,
+  JoinRequest,
+  Network,
+  NetworkMember,
+  UserProfile,
+} from '../types';
+import { compressImageFile, getSafeImageSrc } from '../lib/imageUtils';
+import {
+  approveJoinRequest,
+  cancelJoinRequest,
+  createNetwork,
+  declineJoinRequest,
+  followEntity,
+  rankGlobalSearchResults,
+  requestToJoinEntity,
+  unfollowEntity,
+} from '../lib/networkService';
+import { CrewDetailView } from './CrewDetailView';
+import { NetworkDetailView } from './NetworkDetailView';
+
+export type NetworksSubTab =
+  | 'discover'
+  | 'my_networks'
+  | 'following'
+  | 'my_crews'
+  | 'requests';
+
+interface NetworksViewProps {
+  me: UserProfile;
+  users: UserProfile[];
+  allUsersById: Record<string, UserProfile>;
+  networks: Network[];
+  crews: Crew[];
+  networkMembers: NetworkMember[];
+  crewMembers: CrewMember[];
+  follows: FollowRecord[];
+  joinRequests: JoinRequest[];
+  blockedUids: Set<string>;
+  isAdmin: boolean;
+  subTab: NetworksSubTab;
+  onSubTabChange: (tab: NetworksSubTab) => void;
+  selectedNetworkId: string | null;
+  selectedCrewId: string | null;
+  onSelectNetwork: (network: Network | null) => void;
+  onSelectCrew: (crew: Crew | null) => void;
+  onOpenUser: (user: UserProfile) => void;
+}
+
+export const NetworksView: React.FC<NetworksViewProps> = ({
+  me,
+  users,
+  allUsersById,
+  networks,
+  crews,
+  networkMembers,
+  crewMembers,
+  follows,
+  joinRequests,
+  blockedUids,
+  isAdmin,
+  subTab,
+  onSubTabChange,
+  selectedNetworkId,
+  selectedCrewId,
+  onSelectNetwork,
+  onSelectCrew,
+  onOpenUser,
+}) => {
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [cityFilter, setCityFilter] = useState('ALL');
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [netName, setNetName] = useState('');
+  const [netCity, setNetCity] = useState(me.city || 'New Delhi');
+  const [netDesc, setNetDesc] = useState('');
+  const [netVisibility, setNetVisibility] = useState<EntityVisibility>('public');
+  const [netCover, setNetCover] = useState('');
+  const [netAvatar, setNetAvatar] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const coverRef = useRef<HTMLInputElement | null>(null);
+  const avatarRef = useRef<HTMLInputElement | null>(null);
+
+  const myMemberNetworkIds = useMemo(
+    () =>
+      new Set(
+        networkMembers
+          .filter((m) => m.userUid === me.uid && m.status === 'approved')
+          .map((m) => m.networkId)
+      ),
+    [networkMembers, me.uid]
+  );
+
+  const myMemberCrewIds = useMemo(
+    () =>
+      new Set(
+        crewMembers
+          .filter((cm) => cm.userUid === me.uid && cm.status === 'approved')
+          .map((cm) => cm.crewId)
+      ),
+    [crewMembers, me.uid]
+  );
+
+  const visibleNetworks = useMemo(
+    () =>
+      networks.filter(
+        (n) =>
+          n.status === 'active' &&
+          !blockedUids.has(n.ownerUid) &&
+          (n.visibility === 'public' ||
+            n.ownerUid === me.uid ||
+            myMemberNetworkIds.has(n.id) ||
+            isAdmin)
+      ),
+    [networks, blockedUids, me.uid, myMemberNetworkIds, isAdmin]
+  );
+
+  const visibleCrews = useMemo(
+    () =>
+      crews.filter(
+        (c) =>
+          c.status === 'active' &&
+          !blockedUids.has(c.ownerUid) &&
+          (c.visibility === 'public' ||
+            c.ownerUid === me.uid ||
+            c.adminUids.includes(me.uid) ||
+            myMemberCrewIds.has(c.id) ||
+            isAdmin)
+      ),
+    [crews, blockedUids, me.uid, myMemberCrewIds, isAdmin]
+  );
+
+  const cityOptions = useMemo(() => {
+    const set = new Set<string>();
+    visibleNetworks.forEach((n) => {
+      if (n.city) set.add(n.city);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [visibleNetworks]);
+
+  const searchHits = useMemo(
+    () =>
+      rankGlobalSearchResults(
+        globalQuery,
+        users,
+        networks,
+        crews,
+        me.uid,
+        blockedUids,
+        myMemberNetworkIds
+      ),
+    [globalQuery, users, networks, crews, me.uid, blockedUids, myMemberNetworkIds]
+  );
+
+  const myNetworks = useMemo(
+    () =>
+      visibleNetworks.filter(
+        (n) => n.ownerUid === me.uid || myMemberNetworkIds.has(n.id)
+      ),
+    [visibleNetworks, me.uid, myMemberNetworkIds]
+  );
+
+  const followedNetworks = useMemo(() => {
+    const ids = new Set(
+      follows
+        .filter((f) => f.followerUid === me.uid && f.targetType === 'network')
+        .map((f) => f.targetId)
+    );
+    return networks.filter((n) => n.status === 'active' && ids.has(n.id));
+  }, [follows, me.uid, networks]);
+
+  const followedCrews = useMemo(() => {
+    const ids = new Set(
+      follows
+        .filter((f) => f.followerUid === me.uid && f.targetType === 'crew')
+        .map((f) => f.targetId)
+    );
+    return crews.filter((c) => c.status === 'active' && ids.has(c.id));
+  }, [follows, me.uid, crews]);
+
+  const myCrews = useMemo(
+    () =>
+      visibleCrews.filter(
+        (c) =>
+          c.ownerUid === me.uid ||
+          c.adminUids.includes(me.uid) ||
+          myMemberCrewIds.has(c.id)
+      ),
+    [visibleCrews, me.uid, myMemberCrewIds]
+  );
+
+  const incomingRequests = useMemo(() => {
+    const myAdminCrewIds = new Set(
+      crews
+        .filter((c) => c.ownerUid === me.uid || c.adminUids.includes(me.uid))
+        .map((c) => c.id)
+    );
+    return joinRequests.filter(
+      (r) =>
+        r.status === 'pending' &&
+        !blockedUids.has(r.applicantUid) &&
+        (r.ownerUid === me.uid || (r.targetType === 'crew' && myAdminCrewIds.has(r.targetId)))
+    );
+  }, [joinRequests, crews, me.uid, blockedUids]);
+
+  const myOutgoingRequests = useMemo(
+    () => joinRequests.filter((r) => r.applicantUid === me.uid),
+    [joinRequests, me.uid]
+  );
+
+  const discoverList = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return visibleNetworks
+      .filter((n) => (cityFilter === 'ALL' ? true : n.city.toLowerCase() === cityFilter.toLowerCase()))
+      .filter((n) => {
+        if (!q) return true;
+        return (
+          n.name.toLowerCase().includes(q) ||
+          n.netId.toLowerCase().includes(q) ||
+          n.city.toLowerCase().includes(q) ||
+          n.description.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
+  }, [visibleNetworks, cityFilter, globalQuery]);
+
+  // If a Crew is opened -> render CrewDetailView
+  const activeCrew = selectedCrewId
+    ? crews.find((c) => c.id === selectedCrewId) || null
+    : null;
+  if (activeCrew) {
+    const parentNet = networks.find((n) => n.id === activeCrew.networkId) || null;
+    return (
+      <CrewDetailView
+        me={me}
+        crew={activeCrew}
+        parentNetwork={parentNet}
+        allUsersById={allUsersById}
+        networkMembers={networkMembers}
+        crewMembers={crewMembers}
+        follows={follows}
+        joinRequests={joinRequests}
+        blockedUids={blockedUids}
+        isAdmin={isAdmin}
+        onBack={() => onSelectCrew(null)}
+        onOpenNetwork={(net) => {
+          onSelectCrew(null);
+          onSelectNetwork(net);
+        }}
+        onOpenUser={onOpenUser}
+      />
+    );
+  }
+
+  // If a Network is opened -> render NetworkDetailView
+  const activeNetwork = selectedNetworkId
+    ? networks.find((n) => n.id === selectedNetworkId) || null
+    : null;
+  if (activeNetwork) {
+    return (
+      <NetworkDetailView
+        me={me}
+        network={activeNetwork}
+        allUsersById={allUsersById}
+        crews={crews}
+        networkMembers={networkMembers}
+        crewMembers={crewMembers}
+        follows={follows}
+        joinRequests={joinRequests}
+        blockedUids={blockedUids}
+        isAdmin={isAdmin}
+        onBack={() => onSelectNetwork(null)}
+        onOpenUser={onOpenUser}
+        onOpenCrew={(crew) => onSelectCrew(crew)}
+      />
+    );
+  }
+
+  const handleCreateNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    setErrorMsg('');
+    try {
+      const created = await createNetwork(me, {
+        name: netName,
+        city: netCity,
+        description: netDesc,
+        coverImage: netCover,
+        avatarImage: netAvatar,
+        visibility: netVisibility,
+      });
+      setNetName('');
+      setNetDesc('');
+      setNetCover('');
+      setNetAvatar('');
+      setShowCreateModal(false);
+      setStatusMsg(`Network "${created.name}" (${created.netId}) launched!`);
+      onSelectNetwork(created);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to create network.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const renderNetworkCard = (net: Network) => {
+    const coverSrc = getSafeImageSrc(net.coverImage);
+    const avatarSrc = getSafeImageSrc(net.avatarImage || net.coverImage);
+    const ownerProfile = allUsersById[net.ownerUid];
+    const ownerPhoto = getSafeImageSrc(ownerProfile?.primaryPhotoUrl || net.ownerPhotoUrl);
+    const ownerName = ownerProfile?.name || net.ownerName;
+    const ownerTid = ownerProfile?.tonightId || net.ownerTonightId;
+
+    const approvedMemberCount = Math.max(
+      net.memberCount || 0,
+      networkMembers.filter((m) => m.networkId === net.id && m.status === 'approved').length
+    );
+    const followerCount = Math.max(
+      net.followerCount || 0,
+      follows.filter((f) => f.targetType === 'network' && f.targetId === net.id).length
+    );
+
+    const isOwner = net.ownerUid === me.uid;
+    const isMember = isOwner || myMemberNetworkIds.has(net.id);
+    const isFollowing = follows.some(
+      (f) => f.followerUid === me.uid && f.targetType === 'network' && f.targetId === net.id
+    );
+    const pendingReq = joinRequests.find(
+      (r) =>
+        r.targetType === 'network' &&
+        r.targetId === net.id &&
+        r.applicantUid === me.uid &&
+        r.status === 'pending'
+    );
+    const publicCrews = crews
+      .filter((c) => c.networkId === net.id && c.status === 'active' && c.visibility === 'public')
+      .slice(0, 3);
+
+    return (
+      <article
+        key={net.id}
+        className="rounded-[26px] overflow-hidden bg-[#100D18] border border-white/10 hover:border-violet-500/35 transition-colors flex flex-col justify-between"
+      >
+        <div>
+          <div
+            onClick={() => onSelectNetwork(net)}
+            className="relative h-36 bg-gradient-to-br from-violet-950/70 via-[#150E26] to-[#08060F] cursor-pointer"
+          >
+            {coverSrc && (
+              <img
+                src={coverSrc}
+                alt={net.name}
+                loading="lazy"
+                className="w-full h-full object-cover"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-black/30 to-transparent" />
+            <div className="absolute top-3 left-3 flex items-center gap-1.5 text-[11px] font-mono-tabular font-bold text-[#FACC15] bg-black/70 px-2.5 py-1 rounded-lg">
+              <span>{net.netId}</span>
+            </div>
+            <div className="absolute top-3 right-3 text-[11px] font-semibold text-zinc-200 bg-black/70 px-2.5 py-1 rounded-lg flex items-center gap-1">
+              {net.visibility === 'private' ? (
+                <>
+                  <Lock className="w-3 h-3 text-amber-300" />
+                  <span>Private</span>
+                </>
+              ) : (
+                <>
+                  <Globe className="w-3 h-3 text-emerald-400" />
+                  <span>Public</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="px-5 pb-4 -mt-8 relative z-10 space-y-3">
+            <div className="flex items-end gap-3">
+              <button
+                type="button"
+                onClick={() => onSelectNetwork(net)}
+                className="w-16 h-16 rounded-full overflow-hidden border-4 border-[#100D18] bg-[#19122B] shrink-0 cursor-pointer"
+              >
+                {avatarSrc ? (
+                  <img
+                    src={avatarSrc}
+                    alt={net.name}
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center font-display font-bold text-xl text-violet-300">
+                    {net.name.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+              </button>
+              <div className="min-w-0 flex-1 pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => onSelectNetwork(net)}
+                  className="text-left block w-full cursor-pointer"
+                >
+                  <h3 className="text-lg font-display font-bold text-white hover:text-[#FACC15] transition-colors truncate">
+                    {net.name}
+                  </h3>
+                </button>
+                <p className="text-xs text-zinc-400 truncate">{net.city}</p>
+              </div>
+            </div>
+
+            {net.description && (
+              <p className="text-xs text-zinc-300 line-clamp-2 leading-relaxed">
+                {net.description}
+              </p>
+            )}
+
+            {/* Owner Profile Chip */}
+            <button
+              type="button"
+              onClick={() => {
+                if (ownerProfile) onOpenUser(ownerProfile);
+              }}
+              className="w-full rounded-xl bg-[#07050C] hover:bg-white/5 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-6 h-6 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                  {ownerPhoto && (
+                    <img src={ownerPhoto} alt={ownerName} className="w-full h-full object-cover" />
+                  )}
+                </div>
+                <span className="text-xs font-medium text-zinc-200 truncate">
+                  Host: {ownerName}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono-tabular text-amber-300 shrink-0">
+                {ownerTid || 'Owner'}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-4 text-xs text-zinc-400 font-mono-tabular">
+              <span>
+                <strong className="text-white">{approvedMemberCount}</strong> members
+              </span>
+              <span>
+                <strong className="text-white">{followerCount}</strong> followers
+              </span>
+              <span>
+                <strong className="text-violet-300">{net.crewCount || publicCrews.length}</strong>{' '}
+                crews
+              </span>
+            </div>
+
+            {publicCrews.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] uppercase tracking-wider font-semibold text-zinc-500">
+                  Public Crews
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {publicCrews.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => onSelectCrew(c)}
+                      className="px-2.5 py-1 rounded-lg bg-violet-600/15 hover:bg-violet-600/30 border border-violet-500/25 text-[11px] font-medium text-violet-200 cursor-pointer"
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 pt-3 border-t border-white/10 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busyId === `follow_${net.id}`}
+            onClick={async () => {
+              setBusyId(`follow_${net.id}`);
+              try {
+                if (isFollowing) {
+                  await unfollowEntity(me, { type: 'network', network: net });
+                } else {
+                  await followEntity(me, { type: 'network', network: net });
+                }
+              } finally {
+                setBusyId(null);
+              }
+            }}
+            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+              isFollowing
+                ? 'bg-white/10 text-white border border-white/15'
+                : 'bg-[#FACC15] hover:bg-[#EAB308] text-black'
+            }`}
+          >
+            {isFollowing ? (
+              <>
+                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Following</span>
+              </>
+            ) : (
+              <>
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Follow</span>
+              </>
+            )}
+          </button>
+
+          {!isMember && (
+            <button
+              type="button"
+              disabled={busyId === `join_${net.id}` || Boolean(pendingReq)}
+              onClick={async () => {
+                setBusyId(`join_${net.id}`);
+                setErrorMsg('');
+                try {
+                  await requestToJoinEntity(me, { type: 'network', network: net });
+                  setStatusMsg(`Requested to join ${net.name}.`);
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Unable to send request.');
+                } finally {
+                  setBusyId(null);
+                }
+              }}
+              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                pendingReq
+                  ? 'bg-amber-500/15 text-amber-200 border border-amber-500/25'
+                  : 'bg-violet-600/25 hover:bg-violet-600/40 text-violet-100 border border-violet-500/30'
+              }`}
+            >
+              {pendingReq ? 'Pending' : 'Request to Join'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onSelectNetwork(net)}
+            className="min-h-[38px] px-3.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-white ml-auto cursor-pointer"
+          >
+            View Network
+          </button>
+        </div>
+      </article>
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header + Create Network CTA */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#FACC15]">
+            Crowd Ecosystem
+          </p>
+          <h1 className="text-3xl font-display font-bold text-white tracking-tight">
+            Networks &amp; Crews
+          </h1>
+          <p className="text-xs text-zinc-400">
+            Search TONIGHT IDs, explore city crowds, follow scenes, or join your crew.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowCreateModal(true)}
+          className="min-h-[44px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Create Network</span>
+        </button>
+      </div>
+
+      {/* Global Search Bar */}
+      <div className="rounded-3xl bg-[#100D18] border border-violet-500/25 p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Search TON-XXXXXX, NET-XXXXXX, CREW-XXXXXX, name, or @username..."
+              className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white focus:outline-none focus:border-violet-400"
+            />
+            {globalQuery && (
+              <button
+                type="button"
+                onClick={() => setGlobalQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={cityFilter}
+            onChange={(e) => setCityFilter(e.target.value)}
+            className="min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-xs font-semibold text-white"
+          >
+            <option value="ALL">All Cities</option>
+            {cityOptions.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Live Global Search Results Dropdown / Panel when typing */}
+        {globalQuery.trim().length > 0 && (
+          <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400 px-1">
+              <span>
+                Global Results ({searchHits.length}) — Exact ID matches ranked first
+              </span>
+            </div>
+            {searchHits.length === 0 ? (
+              <p className="text-xs text-zinc-500 px-2 py-3">
+                No people, networks, or crews matched &ldquo;{globalQuery}&rdquo;.
+              </p>
+            ) : (
+              <div className="grid sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
+                {searchHits.slice(0, 20).map((hit) => {
+                  const img = getSafeImageSrc(hit.imageUrl);
+                  return (
+                    <div
+                      key={`${hit.kind}_${hit.id}`}
+                      className={`rounded-xl p-3 border flex items-center justify-between gap-3 ${
+                        hit.exactIdMatch
+                          ? 'bg-violet-950/40 border-[#FACC15]/50'
+                          : 'bg-[#100D18] border-white/10'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hit.kind === 'user' && hit.user) onOpenUser(hit.user);
+                          else if (hit.kind === 'network' && hit.network) onSelectNetwork(hit.network);
+                          else if (hit.kind === 'crew' && hit.crew) onSelectCrew(hit.crew);
+                        }}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="w-11 h-11 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                          {img ? (
+                            <img
+                              src={img}
+                              alt={hit.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center font-bold text-sm text-violet-300">
+                              {hit.name.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-bold text-white truncate">{hit.name}</p>
+                            {hit.exactIdMatch && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#FACC15] text-black shrink-0">
+                                Exact ID
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono-tabular text-amber-300 truncate">
+                            {hit.code} · {hit.kind.toUpperCase()}
+                          </p>
+                          <p className="text-[10px] text-zinc-400 truncate">{hit.subtitle}</p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hit.kind === 'user' && hit.user) onOpenUser(hit.user);
+                          else if (hit.kind === 'network' && hit.network) onSelectNetwork(hit.network);
+                          else if (hit.kind === 'crew' && hit.crew) onSelectCrew(hit.crew);
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+                      >
+                        Open
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { id: 'discover', label: `Discover Networks (${discoverList.length})` },
+          { id: 'my_networks', label: `My Networks (${myNetworks.length})` },
+          {
+            id: 'following',
+            label: `Following (${followedNetworks.length + followedCrews.length})`,
+          },
+          { id: 'my_crews', label: `My Crews (${myCrews.length})` },
+          {
+            id: 'requests',
+            label: `Join Requests (${incomingRequests.length + myOutgoingRequests.filter((r) => r.status === 'pending').length})`,
+          },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSubTabChange(item.id as NetworksSubTab)}
+            className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              subTab === item.id
+                ? 'bg-violet-600 text-white'
+                : 'bg-[#100D18] border border-white/10 text-zinc-300 hover:text-white'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {statusMsg && (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 px-4 py-3 text-xs text-emerald-300">
+          {statusMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-2xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 text-xs text-rose-300">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Sub-Tab Content */}
+      {subTab === 'discover' && (
+        discoverList.length === 0 ? (
+          <div className="rounded-3xl bg-[#100D18] border border-white/10 p-10 text-center space-y-3">
+            <Globe className="w-8 h-8 text-violet-400 mx-auto" />
+            <p className="text-sm font-bold text-white">No networks match this filter yet</p>
+            <p className="text-xs text-zinc-400">
+              Launch the first nightlife network in your city and invite crews in.
+            </p>
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {discoverList.map(renderNetworkCard)}
+          </div>
+        )
+      )}
+
+      {subTab === 'my_networks' && (
+        myNetworks.length === 0 ? (
+          <div className="rounded-3xl bg-[#100D18] border border-white/10 p-10 text-center space-y-3">
+            <Users className="w-8 h-8 text-violet-400 mx-auto" />
+            <p className="text-sm font-bold text-white">You haven&apos;t joined a network yet</p>
+            <p className="text-xs text-zinc-400">
+              Create your own network or request to join one from Discover Networks.
+            </p>
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {myNetworks.map(renderNetworkCard)}
+          </div>
+        )
+      )}
+
+      {subTab === 'following' && (
+        <div className="space-y-6">
+          <div className="space-y-3">
+            <h2 className="text-base font-display font-bold text-white">
+              Followed Networks ({followedNetworks.length})
+            </h2>
+            {followedNetworks.length === 0 ? (
+              <p className="text-xs text-zinc-400">
+                Networks you follow appear here. Following keeps you connected without granting automatic membership.
+              </p>
+            ) : (
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {followedNetworks.map(renderNetworkCard)}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <h2 className="text-base font-display font-bold text-white">
+              Followed Crews ({followedCrews.length})
+            </h2>
+            {followedCrews.length === 0 ? (
+              <p className="text-xs text-zinc-400">No followed crews yet.</p>
+            ) : (
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {followedCrews.map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white truncate">{c.name}</p>
+                      <p className="text-[11px] font-mono-tabular text-zinc-400">
+                        {c.crewId} · {c.networkName}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectCrew(c)}
+                      className="min-h-[36px] px-3 rounded-xl bg-violet-600/20 text-violet-200 text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      Open
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'my_crews' && (
+        myCrews.length === 0 ? (
+          <div className="rounded-3xl bg-[#100D18] border border-white/10 p-10 text-center space-y-2">
+            <Sparkles className="w-8 h-8 text-[#FACC15] mx-auto" />
+            <p className="text-sm font-bold text-white">No crew memberships yet</p>
+            <p className="text-xs text-zinc-400">
+              Open any network and tap a Crew cluster to request joining or create one inside a network you own.
+            </p>
+          </div>
+        ) : (
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {myCrews.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-2xl bg-[#100D18] border border-violet-500/20 p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-12 h-12 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                      {getSafeImageSrc(c.avatarImage || c.coverImage) ? (
+                        <img
+                          src={getSafeImageSrc(c.avatarImage || c.coverImage)}
+                          alt={c.name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center font-bold text-lg text-[#FACC15]">
+                          {c.name.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-display font-bold text-white truncate">
+                        {c.name}
+                      </h3>
+                      <p className="text-[11px] font-mono-tabular text-zinc-400">
+                        {c.crewId} · {c.memberCount} members
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-zinc-400 truncate">Network: {c.networkName}</p>
+                <button
+                  type="button"
+                  onClick={() => onSelectCrew(c)}
+                  className="w-full min-h-[40px] rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Open Crew Page
+                </button>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {subTab === 'requests' && (
+        <div className="space-y-6">
+          {/* Incoming Requests to Review */}
+          <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 space-y-3">
+            <h2 className="text-base font-display font-bold text-white">
+              Incoming Join Requests ({incomingRequests.length})
+            </h2>
+            {incomingRequests.length === 0 ? (
+              <p className="text-xs text-zinc-400">
+                Pending join requests for networks and crews you manage will appear here.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {incomingRequests.map((req) => {
+                  const targetNet = networks.find((n) => n.id === req.networkId) || null;
+                  const targetCrew =
+                    req.targetType === 'crew'
+                      ? crews.find((c) => c.id === req.targetId) || null
+                      : null;
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-2xl bg-[#07050C] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {getSafeImageSrc(req.applicantPhotoUrl) && (
+                          <img
+                            src={getSafeImageSrc(req.applicantPhotoUrl)}
+                            alt={req.applicantName}
+                            className="w-11 h-11 rounded-full object-cover shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-white truncate">
+                            {req.applicantName}{' '}
+                            <span className="font-mono-tabular text-xs text-amber-300">
+                              ({req.applicantTonightId || 'Member'})
+                            </span>
+                          </p>
+                          <p className="text-xs text-zinc-400">
+                            Requested to join <strong>{req.targetName}</strong> ({req.targetCode})
+                          </p>
+                          {req.message && (
+                            <p className="text-xs text-zinc-300 mt-1">&ldquo;{req.message}&rdquo;</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyId === req.id}
+                          onClick={async () => {
+                            setBusyId(req.id);
+                            try {
+                              await approveJoinRequest(me.uid, req, targetNet, targetCrew);
+                              setStatusMsg(`Approved ${req.applicantName} into ${req.targetName}.`);
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="min-h-[38px] px-4 rounded-xl bg-emerald-500 text-black text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Accept</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === req.id}
+                          onClick={async () => {
+                            setBusyId(req.id);
+                            try {
+                              await declineJoinRequest(me.uid, req);
+                              setStatusMsg(`Declined request from ${req.applicantName}.`);
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="min-h-[38px] px-4 rounded-xl bg-white/10 text-zinc-200 text-xs font-semibold cursor-pointer"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Outgoing Sent Requests */}
+          <div className="rounded-3xl bg-[#100D18] border border-white/10 p-5 space-y-3">
+            <h2 className="text-base font-display font-bold text-white">
+              My Sent Requests ({myOutgoingRequests.length})
+            </h2>
+            {myOutgoingRequests.length === 0 ? (
+              <p className="text-xs text-zinc-400">No join requests submitted yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {myOutgoingRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="rounded-2xl bg-[#07050C] border border-white/10 p-4 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white truncate">{req.targetName}</p>
+                      <p className="text-[11px] font-mono-tabular text-zinc-400">
+                        {req.targetCode} · {req.targetType.toUpperCase()} ·{' '}
+                        <span
+                          className={
+                            req.status === 'approved'
+                              ? 'text-emerald-300'
+                              : req.status === 'pending'
+                                ? 'text-amber-300'
+                                : 'text-zinc-500'
+                          }
+                        >
+                          {req.status.toUpperCase()}
+                        </span>
+                      </p>
+                    </div>
+                    {req.status === 'pending' && (
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={async () => {
+                          setBusyId(req.id);
+                          try {
+                            await cancelJoinRequest(req);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="min-h-[36px] px-3 rounded-xl bg-white/10 text-xs font-semibold text-zinc-200 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>Cancel</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Create Network Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateNetwork}
+            className="max-w-lg w-full max-h-[90vh] overflow-y-auto rounded-3xl bg-[#100D18] border border-violet-500/35 p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-display font-bold text-white">Create Network</h3>
+                <p className="text-[11px] text-zinc-400">
+                  Mints a permanent NET-XXXXXX identifier on TONIGHT.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="w-8 h-8 rounded-full bg-white/5 text-zinc-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <input
+                  ref={avatarRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) setNetAvatar(await compressImageFile(f, 512));
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => avatarRef.current?.click()}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4 text-violet-400" />
+                  <span>{netAvatar ? 'Avatar Ready' : 'Network Avatar'}</span>
+                </button>
+              </div>
+              <div>
+                <input
+                  ref={coverRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) setNetCover(await compressImageFile(f, 960));
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => coverRef.current?.click()}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4 text-[#FACC15]" />
+                  <span>{netCover ? 'Cover Ready' : 'Cover Photo'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-zinc-400 block mb-1">Network Name *</label>
+              <input
+                value={netName}
+                onChange={(e) => setNetName(e.target.value)}
+                required
+                maxLength={80}
+                placeholder="e.g. Delhi Afterhours Collective"
+                className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+              />
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-zinc-400 block mb-1">City *</label>
+                <input
+                  value={netCity}
+                  onChange={(e) => setNetCity(e.target.value)}
+                  required
+                  maxLength={80}
+                  className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="text-zinc-400 block mb-1">Visibility</label>
+                <select
+                  value={netVisibility}
+                  onChange={(e) => setNetVisibility(e.target.value as EntityVisibility)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+                >
+                  <option value="public">Public Network</option>
+                  <option value="private">Private Network</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-zinc-400 block mb-1">Description</label>
+              <textarea
+                value={netDesc}
+                onChange={(e) => setNetDesc(e.target.value)}
+                rows={3}
+                maxLength={500}
+                placeholder="Share your nightlife focus, music genres, and preferred clubs..."
+                className="w-full p-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={creating}
+              className="w-full min-h-[44px] rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-sm cursor-pointer"
+            >
+              {creating ? 'Minting NET ID...' : 'Launch Network'}
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

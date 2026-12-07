@@ -49,6 +49,8 @@ export function generateReferralCode(name: string, uid: string): string {
 }
 
 export interface ProfileFormInput {
+  tonightId?: string;
+  username?: string;
   name: string;
   age: number;
   gender: GenderOption;
@@ -62,6 +64,7 @@ export interface ProfileFormInput {
   selectedClubName: string;
   showAura: boolean;
   discoverable: boolean;
+  isPrivateProfile?: boolean;
   referredByCode?: string;
   initialPrimaryPhotoId?: string;
   initialPrimaryPhotoUrl?: string;
@@ -80,6 +83,11 @@ export async function createOrUpdateProfile(
   }
 
   const cleanName = input.name.trim().slice(0, 80);
+  const cleanUsername = (input.username ?? existingProfile?.username ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 40);
   const cleanCity = input.city.trim().slice(0, 80);
   const cleanBio = input.bio.trim().slice(0, 400);
   const cleanGenres = input.musicPreferences.slice(0, 8);
@@ -93,8 +101,9 @@ export async function createOrUpdateProfile(
 
     if (!existingProfile) {
       const refCode = generateReferralCode(cleanName, uid);
-      batch.set(userRef, {
+      const userPayload: Record<string, unknown> = {
         uid,
+        username: cleanUsername,
         name: cleanName,
         age: Number(input.age),
         gender: input.gender,
@@ -115,13 +124,28 @@ export async function createOrUpdateProfile(
         accountStatus: 'active',
         showAura: input.showAura,
         discoverable: input.discoverable,
+        isPrivateProfile: Boolean(input.isPrivateProfile),
+        followerCount: 0,
+        followingCount: 0,
         referralCode: refCode,
         referredByCode: cleanRef,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (input.tonightId && /^TON-[A-Z0-9]{6,10}$/.test(input.tonightId)) {
+        userPayload.tonightId = input.tonightId;
+        batch.set(doc(db, 'uniqueIds', input.tonightId), {
+          code: input.tonightId,
+          entityType: 'user',
+          targetId: uid,
+          ownerUid: uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      batch.set(userRef, userPayload);
     } else {
       batch.update(userRef, {
+        username: cleanUsername,
         name: cleanName,
         age: Number(input.age),
         gender: input.gender,
@@ -135,6 +159,7 @@ export async function createOrUpdateProfile(
         selectedClubName: input.selectedClubName || '',
         showAura: input.showAura,
         discoverable: input.discoverable,
+        isPrivateProfile: Boolean(input.isPrivateProfile ?? existingProfile.isPrivateProfile),
         updatedAt: serverTimestamp(),
       });
     }
@@ -338,7 +363,7 @@ export async function updateUserNightlifeStatus(
 
 export async function updatePrivacyAndNotifications(
   uid: string,
-  profileUpdates: Partial<Pick<UserProfile, 'showAura' | 'discoverable'>>,
+  profileUpdates: Partial<Pick<UserProfile, 'showAura' | 'discoverable' | 'isPrivateProfile'>>,
   privateUpdates: Partial<
     Pick<
       UserPrivate,
@@ -379,11 +404,20 @@ export async function blockUserAccount(
 ): Promise<void> {
   if (myUid === targetUid) return;
   const next = Array.from(new Set([...currentBlocked, targetUid])).slice(0, 100);
+  const blockDocId = `${myUid}_${targetUid}`;
   try {
-    await updateDoc(doc(db, 'userPrivate', myUid), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'userPrivate', myUid), {
       blockedUserIds: next,
       updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, 'userBlocks', blockDocId), {
+      id: blockDocId,
+      blockerUid: myUid,
+      blockedUid: targetUid,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `userPrivate/${myUid}`);
   }
@@ -395,11 +429,18 @@ export async function unblockUserAccount(
   currentBlocked: string[]
 ): Promise<void> {
   const next = currentBlocked.filter((id) => id !== targetUid);
+  const blockDocId = `${myUid}_${targetUid}`;
   try {
-    await updateDoc(doc(db, 'userPrivate', myUid), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'userPrivate', myUid), {
       blockedUserIds: next,
       updatedAt: serverTimestamp(),
     });
+    const blockSnap = await getDoc(doc(db, 'userBlocks', blockDocId));
+    if (blockSnap.exists()) {
+      batch.delete(blockSnap.ref);
+    }
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `userPrivate/${myUid}`);
   }
@@ -794,7 +835,7 @@ export function buildWhatsAppGuestListUrl(
 export async function submitSafetyReport(
   reporterUid: string,
   targetUid: string,
-  targetType: 'user' | 'match' | 'photo',
+  targetType: SafetyReport['targetType'],
   targetId: string,
   reason: string,
   details: string

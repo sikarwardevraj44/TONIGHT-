@@ -14,6 +14,7 @@ import {
 import { auth } from '../lib/firebase';
 import { compressImageFile, getSafeImageSrc, TONIGHT_LOGO_IMAGE } from '../lib/imageUtils';
 import { createOrUpdateProfile, deleteUserPhoto, setPrimaryUserPhoto, uploadUserPhoto } from '../lib/nightlifeService';
+import { mintUniqueId } from '../lib/networkService';
 
 interface OnboardingModalProps {
   authUser: User;
@@ -33,6 +34,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onComplete,
 }) => {
   const [name, setName] = useState(authUser.displayName || '');
+  const [username, setUsername] = useState('');
   const [age, setAge] = useState('22');
   const [gender, setGender] = useState<GenderOption>('Man');
   const [city, setCity] = useState('New Delhi');
@@ -165,6 +167,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setStagedPhotos((prev) => prev.filter((p) => p.id !== item.id));
       }
 
+      const tonightId = await mintUniqueId('user');
       const chosenClub = clubs.find((c) => c.id === selectedClubId) || null;
       await createOrUpdateProfile(
         authUser.uid,
@@ -174,6 +177,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           provider: detectProvider(),
         },
         {
+          tonightId,
+          username: username.trim(),
           name: name.trim(),
           age: parsedAge,
           gender,
@@ -187,6 +192,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           selectedClubName: chosenClub?.name || '',
           showAura: true,
           discoverable: true,
+          isPrivateProfile: false,
           referredByCode: initialReferralCode,
           initialPrimaryPhotoId: primaryPhotoId,
           initialPrimaryPhotoUrl: primaryPhotoUrl,
@@ -351,6 +357,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 onChange={(e) => setName(e.target.value)}
                 maxLength={80}
                 placeholder="Your first name"
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white focus:outline-none focus:border-violet-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Username (optional)</label>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ''))}
+                maxLength={40}
+                placeholder="e.g. aarav.night"
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white focus:outline-none focus:border-violet-400"
               />
             </div>

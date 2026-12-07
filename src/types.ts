@@ -14,6 +14,8 @@ export type AuthProviderType = 'google' | 'email' | 'phone' | 'apple';
 
 export interface UserProfile {
   uid: string;
+  tonightId?: string;
+  username?: string;
   name: string;
   age: number;
   gender: GenderOption;
@@ -34,6 +36,9 @@ export interface UserProfile {
   accountStatus: 'active' | 'suspended' | 'blocked';
   showAura: boolean;
   discoverable: boolean;
+  isPrivateProfile?: boolean;
+  followerCount?: number;
+  followingCount?: number;
   referralCode: string;
   referredByCode: string;
   createdAt: Timestamp;
@@ -197,10 +202,27 @@ export interface ReferralRecord {
   createdAt: Timestamp;
 }
 
+export type NotificationType =
+  | 'match'
+  | 'destination'
+  | 'confirmation'
+  | 'expiry'
+  | 'promotion'
+  | 'guest_list'
+  | 'account'
+  | 'follow'
+  | 'network_request'
+  | 'network_approved'
+  | 'network_declined'
+  | 'crew_request'
+  | 'crew_approved'
+  | 'crew_declined'
+  | 'network_invite';
+
 export interface AppNotification {
   id: string;
   userId: string;
-  type: 'match' | 'destination' | 'confirmation' | 'expiry' | 'promotion' | 'guest_list' | 'account';
+  type: NotificationType;
   title: string;
   body: string;
   relatedId: string;
@@ -212,7 +234,7 @@ export interface SafetyReport {
   id: string;
   reporterUid: string;
   targetUid: string;
-  targetType: 'user' | 'match' | 'photo';
+  targetType: 'user' | 'match' | 'photo' | 'network' | 'crew';
   targetId: string;
   reason: string;
   details: string;
@@ -220,6 +242,131 @@ export interface SafetyReport {
   adminNote: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export type UniqueEntityType = 'user' | 'network' | 'crew';
+
+export interface UniqueIdRecord {
+  code: string;
+  entityType: UniqueEntityType;
+  targetId: string;
+  ownerUid: string;
+  createdAt: Timestamp;
+}
+
+export type EntityVisibility = 'public' | 'private';
+
+export interface Network {
+  id: string;
+  netId: string;
+  name: string;
+  description: string;
+  city: string;
+  coverImage: string;
+  avatarImage: string;
+  ownerUid: string;
+  ownerTonightId: string;
+  ownerName: string;
+  ownerPhotoUrl: string;
+  visibility: EntityVisibility;
+  memberCount: number;
+  followerCount: number;
+  crewCount: number;
+  status: 'active' | 'suspended';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface Crew {
+  id: string;
+  crewId: string;
+  networkId: string;
+  networkNetId: string;
+  networkName: string;
+  name: string;
+  description: string;
+  coverImage: string;
+  avatarImage: string;
+  ownerUid: string;
+  adminUids: string[];
+  visibility: EntityVisibility;
+  memberCount: number;
+  followerCount: number;
+  status: 'active' | 'suspended';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface NetworkMember {
+  id: string;
+  networkId: string;
+  networkNetId: string;
+  networkVisibility?: EntityVisibility;
+  ownerUid?: string;
+  userUid: string;
+  userTonightId: string;
+  userName: string;
+  userPhotoUrl: string;
+  role: 'owner' | 'admin' | 'member';
+  status: 'approved';
+  joinedAt: Timestamp;
+}
+
+export interface CrewMember {
+  id: string;
+  crewId: string;
+  crewCode: string;
+  networkId: string;
+  networkVisibility?: EntityVisibility;
+  ownerUid?: string;
+  userUid: string;
+  userTonightId: string;
+  userName: string;
+  userPhotoUrl: string;
+  role: 'owner' | 'admin' | 'member';
+  status: 'approved';
+  joinedAt: Timestamp;
+}
+
+export interface FollowRecord {
+  id: string;
+  followerUid: string;
+  followerTonightId: string;
+  followerName: string;
+  followerPhotoUrl: string;
+  targetType: 'user' | 'network' | 'crew';
+  targetId: string;
+  targetCode: string;
+  targetName: string;
+  targetOwnerUid: string;
+  createdAt: Timestamp;
+}
+
+export interface JoinRequest {
+  id: string;
+  targetType: 'network' | 'crew';
+  targetId: string;
+  targetCode: string;
+  targetName: string;
+  networkId: string;
+  ownerUid: string;
+  applicantUid: string;
+  applicantTonightId: string;
+  applicantName: string;
+  applicantPhotoUrl: string;
+  message: string;
+  status: 'pending' | 'approved' | 'declined' | 'cancelled';
+  reviewedByUid: string;
+  reviewerUids?: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface UserBlockRecord {
+  id: string;
+  blockerUid: string;
+  blockedUid: string;
+  createdAt: Timestamp;
 }
 
 export type AdminPermission =
@@ -308,7 +455,7 @@ export interface AppSettings {
   updatedAt: Timestamp;
 }
 
-export type AppTab = 'home' | 'swipe' | 'clubs' | 'matches' | 'profile' | 'admin';
+export type AppTab = 'home' | 'swipe' | 'clubs' | 'networks' | 'matches' | 'profile' | 'admin';
 
 export const MUSIC_GENRE_OPTIONS = [
   'Techno',
