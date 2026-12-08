@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -32,6 +32,7 @@ import {
   followEntity,
   rankGlobalSearchResults,
   requestToJoinEntity,
+  resolveEntityByCode,
   unfollowEntity,
 } from '../lib/networkService';
 import { CrewDetailView } from './CrewDetailView';
@@ -98,9 +99,45 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [remoteUsers, setRemoteUsers] = useState<UserProfile[]>([]);
+  const [remoteNetworks, setRemoteNetworks] = useState<Network[]>([]);
+  const [remoteCrews, setRemoteCrews] = useState<Crew[]>([]);
 
   const coverRef = useRef<HTMLInputElement | null>(null);
   const avatarRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const clean = globalQuery.trim().toUpperCase();
+    if (!/^(TON|NET|CREW)-[A-Z0-9]{6,10}$/.test(clean)) return;
+    const alreadyLocal =
+      users.some((u) => (u.tonightId || '').toUpperCase() === clean) ||
+      networks.some((n) => n.netId.toUpperCase() === clean) ||
+      crews.some((c) => c.crewId.toUpperCase() === clean);
+    if (alreadyLocal) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const resolved = await resolveEntityByCode(clean);
+      if (cancelled || !resolved) return;
+      if (resolved.kind === 'user' && resolved.user) {
+        setRemoteUsers((prev) =>
+          prev.some((u) => u.uid === resolved.user!.uid) ? prev : [...prev, resolved.user!]
+        );
+      } else if (resolved.kind === 'network' && resolved.network) {
+        setRemoteNetworks((prev) =>
+          prev.some((n) => n.id === resolved.network!.id) ? prev : [...prev, resolved.network!]
+        );
+      } else if (resolved.kind === 'crew' && resolved.crew) {
+        setRemoteCrews((prev) =>
+          prev.some((c) => c.id === resolved.crew!.id) ? prev : [...prev, resolved.crew!]
+        );
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [globalQuery, users, networks, crews]);
 
   const myMemberNetworkIds = useMemo(
     () =>
@@ -159,18 +196,48 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [visibleNetworks]);
 
+  const mergedUsers = useMemo(() => {
+    if (remoteUsers.length === 0) return users;
+    const map = new Map<string, UserProfile>();
+    users.forEach((u) => map.set(u.uid, u));
+    remoteUsers.forEach((u) => {
+      if (!map.has(u.uid)) map.set(u.uid, u);
+    });
+    return Array.from(map.values());
+  }, [users, remoteUsers]);
+
+  const mergedNetworks = useMemo(() => {
+    if (remoteNetworks.length === 0) return networks;
+    const map = new Map<string, Network>();
+    networks.forEach((n) => map.set(n.id, n));
+    remoteNetworks.forEach((n) => {
+      if (!map.has(n.id)) map.set(n.id, n);
+    });
+    return Array.from(map.values());
+  }, [networks, remoteNetworks]);
+
+  const mergedCrews = useMemo(() => {
+    if (remoteCrews.length === 0) return crews;
+    const map = new Map<string, Crew>();
+    crews.forEach((c) => map.set(c.id, c));
+    remoteCrews.forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, c);
+    });
+    return Array.from(map.values());
+  }, [crews, remoteCrews]);
+
   const searchHits = useMemo(
     () =>
       rankGlobalSearchResults(
         globalQuery,
-        users,
-        networks,
-        crews,
+        mergedUsers,
+        mergedNetworks,
+        mergedCrews,
         me.uid,
         blockedUids,
         myMemberNetworkIds
       ),
-    [globalQuery, users, networks, crews, me.uid, blockedUids, myMemberNetworkIds]
+    [globalQuery, mergedUsers, mergedNetworks, mergedCrews, me.uid, blockedUids, myMemberNetworkIds]
   );
 
   const myNetworks = useMemo(
@@ -247,10 +314,10 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
 
   // If a Crew is opened -> render CrewDetailView
   const activeCrew = selectedCrewId
-    ? crews.find((c) => c.id === selectedCrewId) || null
+    ? mergedCrews.find((c) => c.id === selectedCrewId) || null
     : null;
   if (activeCrew) {
-    const parentNet = networks.find((n) => n.id === activeCrew.networkId) || null;
+    const parentNet = mergedNetworks.find((n) => n.id === activeCrew.networkId) || null;
     return (
       <CrewDetailView
         me={me}
@@ -275,7 +342,7 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
 
   // If a Network is opened -> render NetworkDetailView
   const activeNetwork = selectedNetworkId
-    ? networks.find((n) => n.id === selectedNetworkId) || null
+    ? mergedNetworks.find((n) => n.id === selectedNetworkId) || null
     : null;
   if (activeNetwork) {
     return (

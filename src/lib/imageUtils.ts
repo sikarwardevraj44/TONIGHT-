@@ -20,9 +20,13 @@ export function getSafeImageSrc(src: string | undefined | null, fallback = ''): 
 
 /**
  * Compresses a mobile/desktop selected image file into a crisp JPEG/WebP base64 string
- * well under Firestore's 1MB document limit (targeting <= 320KB) for persistent cloud storage.
+ * tuned for high-traffic Firestore read/write efficiency (typically 55KB-115KB; <= 42KB for avatars).
  */
-export async function compressImageFile(file: File, maxDimension = 960): Promise<string> {
+export async function compressImageFile(
+  file: File,
+  maxDimension = 840,
+  targetMaxLength?: number
+): Promise<string> {
   const looksLikeImage =
     file.type.startsWith('image/') ||
     /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(file.name);
@@ -40,9 +44,17 @@ export async function compressImageFile(file: File, maxDimension = 960): Promise
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('Selected file could not be decoded as an image. Please pick a JPEG, PNG, or WebP photo.'));
+    image.onerror = () =>
+      reject(
+        new Error(
+          'Selected file could not be decoded as an image. Please pick a JPEG, PNG, or WebP photo.'
+        )
+      );
     image.src = dataUrl;
   });
+
+  const maxAllowed = targetMaxLength ?? (maxDimension <= 512 ? 48000 : 135000);
+  const softTarget = Math.round(maxAllowed * 0.82);
 
   const encodeAtDimension = (limit: number, quality: number): string => {
     let { width, height } = img;
@@ -64,20 +76,71 @@ export async function compressImageFile(file: File, maxDimension = 960): Promise
     return canvas.toDataURL('image/jpeg', quality);
   };
 
+  const dims =
+    maxDimension <= 512
+      ? [maxDimension, 360, 256]
+      : [maxDimension, 640, 480, 360];
+
   let result = '';
-  for (const dim of [maxDimension, 720, 520]) {
-    let quality = 0.82;
+  for (const dim of dims) {
+    let quality = 0.78;
     result = encodeAtDimension(dim, quality);
-    while (result.length > 440000 && quality > 0.35) {
-      quality -= 0.14;
+    while (result.length > softTarget && quality > 0.34) {
+      quality -= 0.12;
       result = encodeAtDimension(dim, quality);
     }
-    if (result.length <= 490000) break;
+    if (result.length <= maxAllowed) break;
   }
 
-  if (result.length > 520000) {
+  if (result.length > 260000) {
     throw new Error('Image is too large even after compression. Please pick a smaller image.');
   }
 
   return result;
+}
+
+/**
+ * Downscales large base64 images to a tiny ~12KB thumbnail when denormalizing into
+ * membership, follow, or join-request docs so high-traffic list reads stay ultra-lightweight.
+ */
+export async function toCompactThumb(src: string | undefined | null): Promise<string> {
+  if (!src || !isSafeImageSrc(src)) return '';
+  if (src.startsWith('https://') || src.startsWith('/assets/') || src.startsWith('/src/assets/')) {
+    return src;
+  }
+  if (src.length <= 24000) {
+    return src;
+  }
+  if (typeof document === 'undefined') {
+    return '';
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('thumb decode failed'));
+      image.src = src;
+    });
+    const limit = 160;
+    let { width, height } = img;
+    if (width > limit || height > limit) {
+      if (width >= height) {
+        height = Math.round((height * limit) / width);
+        width = limit;
+      } else {
+        width = Math.round((width * limit) / height);
+        height = limit;
+      }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compact = canvas.toDataURL('image/jpeg', 0.68);
+    return compact.length <= 28000 ? compact : '';
+  } catch {
+    return '';
+  }
 }

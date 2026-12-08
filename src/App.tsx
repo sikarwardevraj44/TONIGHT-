@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import {
   Bell,
   Compass,
@@ -57,6 +57,7 @@ import {
   DeepLinkTarget,
   ensureUserHasTonightId,
   parseDeepLinkFromSearch,
+  resolveEntityByCode,
 } from './lib/networkService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
@@ -132,9 +133,14 @@ function TonightAppShell() {
   const [adminNetworks, setAdminNetworks] = useState<Network[]>([]);
   const [crews, setCrews] = useState<Crew[]>([]);
   const [adminCrews, setAdminCrews] = useState<Crew[]>([]);
-  const [networkMembers, setNetworkMembers] = useState<NetworkMember[]>([]);
-  const [crewMembers, setCrewMembers] = useState<CrewMember[]>([]);
+  const [ownNetworkMembers, setOwnNetworkMembers] = useState<NetworkMember[]>([]);
+  const [detailNetworkMembers, setDetailNetworkMembers] = useState<NetworkMember[]>([]);
+  const [adminNetworkMembers, setAdminNetworkMembers] = useState<NetworkMember[]>([]);
+  const [ownCrewMembers, setOwnCrewMembers] = useState<CrewMember[]>([]);
+  const [detailCrewMembers, setDetailCrewMembers] = useState<CrewMember[]>([]);
+  const [adminCrewMembers, setAdminCrewMembers] = useState<CrewMember[]>([]);
   const [follows, setFollows] = useState<FollowRecord[]>([]);
+  const [adminFollows, setAdminFollows] = useState<FollowRecord[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [adminJoinRequests, setAdminJoinRequests] = useState<JoinRequest[]>([]);
   const [userBlocks, setUserBlocks] = useState<UserBlockRecord[]>([]);
@@ -234,7 +240,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'userPhotos'), where('userId', '==', uid)),
+        query(collection(db, 'userPhotos'), where('userId', '==', uid), limit(10)),
         (snap) => {
           const list = snap.docs
             .map((d) => d.data() as UserPhoto)
@@ -263,7 +269,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'users'), where('accountStatus', '==', 'active')),
+        query(collection(db, 'users'), where('accountStatus', '==', 'active'), limit(150)),
         (snap) => setUsers(snap.docs.map((d) => d.data() as UserProfile)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'users', true)
       )
@@ -271,7 +277,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'clubs'), where('isActive', '==', true)),
+        query(collection(db, 'clubs'), where('isActive', '==', true), limit(100)),
         (snap) => setClubs(snap.docs.map((d) => d.data() as Club)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'clubs', true)
       )
@@ -279,7 +285,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'events'), where('isPublished', '==', true)),
+        query(collection(db, 'events'), where('isPublished', '==', true), limit(100)),
         (snap) => setPublishedEvents(snap.docs.map((d) => d.data() as ClubEvent)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'events', true)
       )
@@ -287,7 +293,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'swipes'), where('fromUid', '==', uid)),
+        query(collection(db, 'swipes'), where('fromUid', '==', uid), limit(250)),
         (snap) => setMySwipes(snap.docs.map((d) => d.data() as Swipe)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'swipes', true)
       )
@@ -295,7 +301,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'matches'), where('participants', 'array-contains', uid)),
+        query(collection(db, 'matches'), where('participants', 'array-contains', uid), limit(60)),
         (snap) => {
           const list = snap.docs.map((d) => d.data() as MatchRecord);
           setMyMatches(list);
@@ -307,7 +313,11 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'guestListRequests'), where('participants', 'array-contains', uid)),
+        query(
+          collection(db, 'guestListRequests'),
+          where('participants', 'array-contains', uid),
+          limit(60)
+        ),
         (snap) => setMyGuestListRequests(snap.docs.map((d) => d.data() as GuestListRequest)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'guestListRequests', true)
       )
@@ -315,7 +325,7 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'notifications'), where('userId', '==', uid)),
+        query(collection(db, 'notifications'), where('userId', '==', uid), limit(60)),
         (snap) => {
           const list = snap.docs
             .map((d) => d.data() as AppNotification)
@@ -338,10 +348,10 @@ function TonightAppShell() {
       )
     );
 
-    // Networks, Crews, Follows, Members, JoinRequests, Blocks
+    // Networks & Crews (bounded active discovery feeds)
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'networks'), where('status', '==', 'active')),
+        query(collection(db, 'networks'), where('status', '==', 'active'), limit(120)),
         (snap) => setNetworks(snap.docs.map((d) => d.data() as Network)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'networks', true)
       )
@@ -349,45 +359,53 @@ function TonightAppShell() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'crews'), where('status', '==', 'active')),
+        query(collection(db, 'crews'), where('status', '==', 'active'), limit(150)),
         (snap) => setCrews(snap.docs.map((d) => d.data() as Crew)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'crews', true)
       )
     );
 
+    // Scoped Follows (user's own following + incoming followers for owned entities; on-demand modal fetch for others)
+    const followBuckets: Record<'out' | 'in', FollowRecord[]> = { out: [], in: [] };
+    const flushFollows = () => {
+      const merged = new Map<string, FollowRecord>();
+      [...followBuckets.out, ...followBuckets.in].forEach((f) => merged.set(f.id, f));
+      setFollows(Array.from(merged.values()));
+    };
     unsubs.push(
       onSnapshot(
-        collection(db, 'follows'),
-        (snap) => setFollows(snap.docs.map((d) => d.data() as FollowRecord)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'follows', true)
+        query(collection(db, 'follows'), where('followerUid', '==', uid), limit(150)),
+        (snap) => {
+          followBuckets.out = snap.docs.map((d) => d.data() as FollowRecord);
+          flushFollows();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'follows/out', true)
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'follows'), where('targetOwnerUid', '==', uid), limit(150)),
+        (snap) => {
+          followBuckets.in = snap.docs.map((d) => d.data() as FollowRecord);
+          flushFollows();
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'follows/in', true)
       )
     );
 
-    const netMemBuckets: Record<'pub' | 'mine' | 'owned', NetworkMember[]> = {
-      pub: [],
+    // User's own / owned memberships (public detail members stream only when opening a specific Network or Crew)
+    const netMemBuckets: Record<'mine' | 'owned', NetworkMember[]> = {
       mine: [],
       owned: [],
     };
     const flushNetMembers = () => {
       const merged = new Map<string, NetworkMember>();
-      [...netMemBuckets.pub, ...netMemBuckets.mine, ...netMemBuckets.owned].forEach((m) =>
-        merged.set(m.id, m)
-      );
-      setNetworkMembers(Array.from(merged.values()));
+      [...netMemBuckets.mine, ...netMemBuckets.owned].forEach((m) => merged.set(m.id, m));
+      setOwnNetworkMembers(Array.from(merged.values()));
     };
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'networkMembers'), where('networkVisibility', '==', 'public')),
-        (snap) => {
-          netMemBuckets.pub = snap.docs.map((d) => d.data() as NetworkMember);
-          flushNetMembers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'networkMembers/public', true)
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'networkMembers'), where('userUid', '==', uid)),
+        query(collection(db, 'networkMembers'), where('userUid', '==', uid), limit(100)),
         (snap) => {
           netMemBuckets.mine = snap.docs.map((d) => d.data() as NetworkMember);
           flushNetMembers();
@@ -397,7 +415,7 @@ function TonightAppShell() {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'networkMembers'), where('ownerUid', '==', uid)),
+        query(collection(db, 'networkMembers'), where('ownerUid', '==', uid), limit(150)),
         (snap) => {
           netMemBuckets.owned = snap.docs.map((d) => d.data() as NetworkMember);
           flushNetMembers();
@@ -406,31 +424,18 @@ function TonightAppShell() {
       )
     );
 
-    const crewMemBuckets: Record<'pub' | 'mine' | 'owned', CrewMember[]> = {
-      pub: [],
+    const crewMemBuckets: Record<'mine' | 'owned', CrewMember[]> = {
       mine: [],
       owned: [],
     };
     const flushCrewMembers = () => {
       const merged = new Map<string, CrewMember>();
-      [...crewMemBuckets.pub, ...crewMemBuckets.mine, ...crewMemBuckets.owned].forEach((m) =>
-        merged.set(m.id, m)
-      );
-      setCrewMembers(Array.from(merged.values()));
+      [...crewMemBuckets.mine, ...crewMemBuckets.owned].forEach((m) => merged.set(m.id, m));
+      setOwnCrewMembers(Array.from(merged.values()));
     };
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'crewMembers'), where('networkVisibility', '==', 'public')),
-        (snap) => {
-          crewMemBuckets.pub = snap.docs.map((d) => d.data() as CrewMember);
-          flushCrewMembers();
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'crewMembers/public', true)
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'crewMembers'), where('userUid', '==', uid)),
+        query(collection(db, 'crewMembers'), where('userUid', '==', uid), limit(100)),
         (snap) => {
           crewMemBuckets.mine = snap.docs.map((d) => d.data() as CrewMember);
           flushCrewMembers();
@@ -440,7 +445,7 @@ function TonightAppShell() {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'crewMembers'), where('ownerUid', '==', uid)),
+        query(collection(db, 'crewMembers'), where('ownerUid', '==', uid), limit(150)),
         (snap) => {
           crewMemBuckets.owned = snap.docs.map((d) => d.data() as CrewMember);
           flushCrewMembers();
@@ -463,7 +468,7 @@ function TonightAppShell() {
     };
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'joinRequests'), where('applicantUid', '==', uid)),
+        query(collection(db, 'joinRequests'), where('applicantUid', '==', uid), limit(100)),
         (snap) => {
           reqBuckets.app = snap.docs.map((d) => d.data() as JoinRequest);
           flushRequests();
@@ -473,7 +478,7 @@ function TonightAppShell() {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'joinRequests'), where('ownerUid', '==', uid)),
+        query(collection(db, 'joinRequests'), where('ownerUid', '==', uid), limit(100)),
         (snap) => {
           reqBuckets.own = snap.docs.map((d) => d.data() as JoinRequest);
           flushRequests();
@@ -483,7 +488,7 @@ function TonightAppShell() {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'joinRequests'), where('reviewerUids', 'array-contains', uid)),
+        query(collection(db, 'joinRequests'), where('reviewerUids', 'array-contains', uid), limit(100)),
         (snap) => {
           reqBuckets.rev = snap.docs.map((d) => d.data() as JoinRequest);
           flushRequests();
@@ -503,7 +508,7 @@ function TonightAppShell() {
     };
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'userBlocks'), where('blockerUid', '==', uid)),
+        query(collection(db, 'userBlocks'), where('blockerUid', '==', uid), limit(100)),
         (snap) => {
           blockBuckets.blocker = snap.docs.map((d) => d.data() as UserBlockRecord);
           flushBlocks();
@@ -513,7 +518,7 @@ function TonightAppShell() {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'userBlocks'), where('blockedUid', '==', uid)),
+        query(collection(db, 'userBlocks'), where('blockedUid', '==', uid), limit(100)),
         (snap) => {
           blockBuckets.blocked = snap.docs.map((d) => d.data() as UserBlockRecord);
           flushBlocks();
@@ -525,9 +530,83 @@ function TonightAppShell() {
     return () => unsubs.forEach((u) => u());
   }, [authReady, authUser, authRefreshTick]);
 
-  // Admin / Promoter scoped listeners
+  // Scoped detail-view member listeners: load approved members ONLY for the actively viewed Network or Crew
+  const activeDetailNetworkId = useMemo(() => {
+    if (tab !== 'networks') return null;
+    if (selectedNetworkId) return selectedNetworkId;
+    if (selectedCrewId) {
+      return crews.find((c) => c.id === selectedCrewId)?.networkId || null;
+    }
+    return null;
+  }, [tab, selectedNetworkId, selectedCrewId, crews]);
+
   useEffect(() => {
-    if (!authReady || !authUser || !isVerifiedAuth) return;
+    if (!authReady || !authUser || tab !== 'networks' || (!activeDetailNetworkId && !selectedCrewId)) {
+      setDetailNetworkMembers([]);
+      setDetailCrewMembers([]);
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+    if (activeDetailNetworkId) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'networkMembers'),
+            where('networkId', '==', activeDetailNetworkId),
+            limit(300)
+          ),
+          (snap) => setDetailNetworkMembers(snap.docs.map((d) => d.data() as NetworkMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'networkMembers/detail', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'crewMembers'),
+            where('networkId', '==', activeDetailNetworkId),
+            limit(300)
+          ),
+          (snap) => setDetailCrewMembers(snap.docs.map((d) => d.data() as CrewMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crewMembers/detail', true)
+        )
+      );
+    } else if (selectedCrewId) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'crewMembers'),
+            where('crewId', '==', selectedCrewId),
+            limit(300)
+          ),
+          (snap) => setDetailCrewMembers(snap.docs.map((d) => d.data() as CrewMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crewMembers/detailCrew', true)
+        )
+      );
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [authReady, authUser, tab, activeDetailNetworkId, selectedCrewId]);
+
+  const networkMembers = useMemo(() => {
+    if (detailNetworkMembers.length === 0) return ownNetworkMembers;
+    const merged = new Map<string, NetworkMember>();
+    ownNetworkMembers.forEach((m) => merged.set(m.id, m));
+    detailNetworkMembers.forEach((m) => merged.set(m.id, m));
+    return Array.from(merged.values());
+  }, [ownNetworkMembers, detailNetworkMembers]);
+
+  const crewMembers = useMemo(() => {
+    if (detailCrewMembers.length === 0) return ownCrewMembers;
+    const merged = new Map<string, CrewMember>();
+    ownCrewMembers.forEach((m) => merged.set(m.id, m));
+    detailCrewMembers.forEach((m) => merged.set(m.id, m));
+    return Array.from(merged.values());
+  }, [ownCrewMembers, detailCrewMembers]);
+
+  // Admin / Promoter scoped listeners (attached ONLY when Admin OS tab is open, bounded with limit())
+  useEffect(() => {
+    if (!authReady || !authUser || !isVerifiedAuth || tab !== 'admin') return;
     if (!isAdmin && !isPromoter) return;
 
     const unsubs: (() => void)[] = [];
@@ -535,14 +614,14 @@ function TonightAppShell() {
     if (isAdmin) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'users'),
+          query(collection(db, 'users'), limit(250)),
           (snap) => setAdminUsers(snap.docs.map((d) => d.data() as UserProfile)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'users/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'userPrivate'),
+          query(collection(db, 'userPrivate'), limit(250)),
           (snap) => {
             const map: Record<string, UserPrivate> = {};
             snap.docs.forEach((d) => {
@@ -556,63 +635,63 @@ function TonightAppShell() {
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'clubs'),
+          query(collection(db, 'clubs'), limit(200)),
           (snap) => setAdminClubs(snap.docs.map((d) => d.data() as Club)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'clubs/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'matches'),
+          query(collection(db, 'matches'), limit(200)),
           (snap) => setAdminMatches(snap.docs.map((d) => d.data() as MatchRecord)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'matches/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'guestListRequests'),
+          query(collection(db, 'guestListRequests'), limit(200)),
           (snap) => setAdminGuestListRequests(snap.docs.map((d) => d.data() as GuestListRequest)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'guestListRequests/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'referrals'),
+          query(collection(db, 'referrals'), limit(200)),
           (snap) => setAdminReferrals(snap.docs.map((d) => d.data() as ReferralRecord)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'referrals/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'reports'),
+          query(collection(db, 'reports'), limit(200)),
           (snap) => setAdminReports(snap.docs.map((d) => d.data() as SafetyReport)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'reports/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'events'),
+          query(collection(db, 'events'), limit(200)),
           (snap) => setAdminEvents(snap.docs.map((d) => d.data() as ClubEvent)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'events/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'promoters'),
+          query(collection(db, 'promoters'), limit(150)),
           (snap) => setAdminPromoters(snap.docs.map((d) => d.data() as PromoterRole)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'promoters/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'admins'),
+          query(collection(db, 'admins'), limit(100)),
           (snap) => setAdminRoles(snap.docs.map((d) => d.data() as AdminRole)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'admins/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'adminLogs'),
+          query(collection(db, 'adminLogs'), limit(120)),
           (snap) => {
             const list = snap.docs
               .map((d) => d.data() as AdminLog)
@@ -624,43 +703,68 @@ function TonightAppShell() {
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'networks'),
+          query(collection(db, 'networks'), limit(250)),
           (snap) => setAdminNetworks(snap.docs.map((d) => d.data() as Network)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'networks/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'crews'),
+          query(collection(db, 'crews'), limit(250)),
           (snap) => setAdminCrews(snap.docs.map((d) => d.data() as Crew)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'crews/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'joinRequests'),
+          query(collection(db, 'joinRequests'), limit(250)),
           (snap) => setAdminJoinRequests(snap.docs.map((d) => d.data() as JoinRequest)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'joinRequests/admin')
         )
       );
       unsubs.push(
         onSnapshot(
-          collection(db, 'userBlocks'),
+          query(collection(db, 'userBlocks'), limit(250)),
           (snap) => setAdminUserBlocks(snap.docs.map((d) => d.data() as UserBlockRecord)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'userBlocks/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'networkMembers'), limit(250)),
+          (snap) => setAdminNetworkMembers(snap.docs.map((d) => d.data() as NetworkMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'networkMembers/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'crewMembers'), limit(250)),
+          (snap) => setAdminCrewMembers(snap.docs.map((d) => d.data() as CrewMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crewMembers/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'follows'), limit(250)),
+          (snap) => setAdminFollows(snap.docs.map((d) => d.data() as FollowRecord)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'follows/admin')
         )
       );
     } else if (isPromoter) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'guestListRequests'), where('promoterUid', '==', authUser.uid)),
+          query(
+            collection(db, 'guestListRequests'),
+            where('promoterUid', '==', authUser.uid),
+            limit(150)
+          ),
           (snap) => setAdminGuestListRequests(snap.docs.map((d) => d.data() as GuestListRequest)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'guestListRequests/promoter')
         )
       );
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'referrals'), where('promoterUid', '==', authUser.uid)),
+          query(collection(db, 'referrals'), where('promoterUid', '==', authUser.uid), limit(150)),
           (snap) => setAdminReferrals(snap.docs.map((d) => d.data() as ReferralRecord)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'referrals/promoter')
         )
@@ -668,7 +772,7 @@ function TonightAppShell() {
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [authReady, authUser, isVerifiedAuth, isAdmin, isPromoter]);
+  }, [authReady, authUser, isVerifiedAuth, isAdmin, isPromoter, tab]);
 
   // Automatic backfill of permanent TONIGHT ID for existing user profiles
   useEffect(() => {
@@ -680,37 +784,73 @@ function TonightAppShell() {
   // Resolve preserved deep link (?profile=TON-..., ?network=NET-..., ?crew=CREW-...) after sign-in / registration
   useEffect(() => {
     if (!me || !pendingDeepLink) return;
-    if (pendingDeepLink.type === 'profile') {
-      const targetUser =
-        me.tonightId === pendingDeepLink.code
-          ? me
-          : users.find((u) => (u.tonightId || '').toUpperCase() === pendingDeepLink.code) || null;
-      if (targetUser) {
-        setViewedUserProfile(targetUser);
-        setPendingDeepLink(null);
-        window.history.replaceState({}, '', window.location.pathname);
+    let cancelled = false;
+
+    const resolveLink = async () => {
+      if (pendingDeepLink.type === 'profile') {
+        let targetUser =
+          me.tonightId === pendingDeepLink.code
+            ? me
+            : users.find((u) => (u.tonightId || '').toUpperCase() === pendingDeepLink.code) || null;
+        if (!targetUser) {
+          const resolved = await resolveEntityByCode(pendingDeepLink.code);
+          if (resolved?.kind === 'user' && resolved.user) {
+            targetUser = resolved.user;
+            setUsers((prev) =>
+              prev.some((u) => u.uid === targetUser!.uid) ? prev : [...prev, targetUser!]
+            );
+          }
+        }
+        if (!cancelled && targetUser) {
+          setViewedUserProfile(targetUser);
+          setPendingDeepLink(null);
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } else if (pendingDeepLink.type === 'network') {
+        let targetNet =
+          networks.find((n) => n.netId.toUpperCase() === pendingDeepLink.code) || null;
+        if (!targetNet) {
+          const resolved = await resolveEntityByCode(pendingDeepLink.code);
+          if (resolved?.kind === 'network' && resolved.network) {
+            targetNet = resolved.network;
+            setNetworks((prev) =>
+              prev.some((n) => n.id === targetNet!.id) ? prev : [...prev, targetNet!]
+            );
+          }
+        }
+        if (!cancelled && targetNet) {
+          setTab('networks');
+          setSelectedCrewId(null);
+          setSelectedNetworkId(targetNet.id);
+          setPendingDeepLink(null);
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } else if (pendingDeepLink.type === 'crew') {
+        let targetCrew =
+          crews.find((c) => c.crewId.toUpperCase() === pendingDeepLink.code) || null;
+        if (!targetCrew) {
+          const resolved = await resolveEntityByCode(pendingDeepLink.code);
+          if (resolved?.kind === 'crew' && resolved.crew) {
+            targetCrew = resolved.crew;
+            setCrews((prev) =>
+              prev.some((c) => c.id === targetCrew!.id) ? prev : [...prev, targetCrew!]
+            );
+          }
+        }
+        if (!cancelled && targetCrew) {
+          setTab('networks');
+          setSelectedNetworkId(null);
+          setSelectedCrewId(targetCrew.id);
+          setPendingDeepLink(null);
+          window.history.replaceState({}, '', window.location.pathname);
+        }
       }
-    } else if (pendingDeepLink.type === 'network') {
-      const targetNet =
-        networks.find((n) => n.netId.toUpperCase() === pendingDeepLink.code) || null;
-      if (targetNet) {
-        setTab('networks');
-        setSelectedCrewId(null);
-        setSelectedNetworkId(targetNet.id);
-        setPendingDeepLink(null);
-        window.history.replaceState({}, '', window.location.pathname);
-      }
-    } else if (pendingDeepLink.type === 'crew') {
-      const targetCrew =
-        crews.find((c) => c.crewId.toUpperCase() === pendingDeepLink.code) || null;
-      if (targetCrew) {
-        setTab('networks');
-        setSelectedNetworkId(null);
-        setSelectedCrewId(targetCrew.id);
-        setPendingDeepLink(null);
-        window.history.replaceState({}, '', window.location.pathname);
-      }
-    }
+    };
+
+    void resolveLink();
+    return () => {
+      cancelled = true;
+    };
   }, [me, pendingDeepLink, users, networks, crews]);
 
   // Periodically check 24-hour match expiry
@@ -1319,9 +1459,9 @@ function TonightAppShell() {
                 adminLogs={adminLogs}
                 networks={isAdmin ? adminNetworks : networks}
                 crews={isAdmin ? adminCrews : crews}
-                networkMembers={networkMembers}
-                crewMembers={crewMembers}
-                follows={follows}
+                networkMembers={isAdmin ? adminNetworkMembers : networkMembers}
+                crewMembers={isAdmin ? adminCrewMembers : crewMembers}
+                follows={isAdmin ? adminFollows : follows}
                 joinRequests={isAdmin ? adminJoinRequests : joinRequests}
                 userBlocks={isAdmin ? adminUserBlocks : userBlocks}
                 settings={appSettings}

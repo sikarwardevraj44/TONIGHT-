@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   Timestamp,
@@ -21,10 +22,12 @@ import {
   Network,
   NetworkMember,
   UniqueEntityType,
+  UniqueIdRecord,
   UserBlockRecord,
   UserProfile,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { toCompactThumb } from './imageUtils';
 
 function makeLocalId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -77,14 +80,30 @@ export function buildEntityShareUrl(type: 'profile' | 'network' | 'crew', code: 
   return url.toString();
 }
 
-export async function mintUniqueId(entityType: UniqueEntityType): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Authentication required to mint a permanent TONIGHT identifier.');
-  }
+const UNIQUE_ID_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const idToken = await user.getIdToken(attempt > 0);
+function generateCryptoFallbackUniqueId(entityType: UniqueEntityType): string {
+  const prefix = entityType === 'user' ? 'TON' : entityType === 'network' ? 'NET' : 'CREW';
+  const bytes = new Uint8Array(6);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 6; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += UNIQUE_ID_ALPHABET[bytes[i] % UNIQUE_ID_ALPHABET.length];
+  }
+  return `${prefix}-${suffix}`;
+}
+
+async function tryMintOnServer(
+  entityType: UniqueEntityType,
+  idToken: string
+): Promise<string | null> {
+  try {
     const res = await fetch('/api/ids/mint', {
       method: 'POST',
       headers: {
@@ -94,26 +113,35 @@ export async function mintUniqueId(entityType: UniqueEntityType): Promise<string
       body: JSON.stringify({ entityType, firebaseIdToken: idToken }),
     });
 
-    const rawText = await res.text();
-    let parsed: { code?: string; error?: string } = {};
-    try {
-      parsed = rawText ? (JSON.parse(rawText) as { code?: string; error?: string }) : {};
-    } catch {
-      parsed = {};
-    }
-
     if (!res.ok) {
-      if (res.status === 401 && attempt === 0) {
-        continue;
-      }
-      throw new Error(
-        parsed.error ||
-          `Unable to mint permanent ID (HTTP ${res.status}). Please refresh the page and try again.`
-      );
+      return null;
     }
 
+    const rawText = await res.text();
+    const parsed = rawText ? (JSON.parse(rawText) as { code?: string }) : {};
     const code = (parsed.code || '').trim().toUpperCase();
-    if (!code) continue;
+    return /^(TON|NET|CREW)-[A-Z0-9]{6,10}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function mintUniqueId(entityType: UniqueEntityType): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Authentication required to mint a permanent TONIGHT identifier.');
+  }
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    let candidate: string | null = null;
+    if (attempt < 2) {
+      const idToken = await user.getIdToken(attempt > 0);
+      candidate = await tryMintOnServer(entityType, idToken);
+    }
+
+    // Resilient fallback if edge proxy, static hosting, or server warmup blocks /api/ids/mint;
+    // Firestore security rules (/uniqueIds/{code}) still atomically enforce server uniqueness.
+    const code = candidate || generateCryptoFallbackUniqueId(entityType);
 
     const existingSnap = await getDoc(doc(db, 'uniqueIds', code));
     if (!existingSnap.exists()) {
@@ -186,6 +214,8 @@ export async function createNetwork(
   const ownerTonightId = owner.tonightId || '';
   const memberDocId = `${networkId}_${owner.uid}`;
 
+  const ownerThumb = await toCompactThumb(owner.primaryPhotoUrl);
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'uniqueIds', netId), {
@@ -207,7 +237,7 @@ export async function createNetwork(
       ownerUid: owner.uid,
       ownerTonightId,
       ownerName: owner.name,
-      ownerPhotoUrl: owner.primaryPhotoUrl || '',
+      ownerPhotoUrl: ownerThumb,
       visibility: input.visibility,
       memberCount: 1,
       followerCount: 0,
@@ -227,7 +257,7 @@ export async function createNetwork(
       userUid: owner.uid,
       userTonightId: ownerTonightId,
       userName: owner.name,
-      userPhotoUrl: owner.primaryPhotoUrl || '',
+      userPhotoUrl: ownerThumb,
       role: 'owner',
       status: 'approved',
       joinedAt: serverTimestamp(),
@@ -350,6 +380,8 @@ export async function createCrew(
   const memberDocId = `${crewDocId}_${owner.uid}`;
   const ownerTonightId = owner.tonightId || '';
 
+  const ownerThumb = await toCompactThumb(owner.primaryPhotoUrl);
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'uniqueIds', crewIdCode), {
@@ -391,7 +423,7 @@ export async function createCrew(
       userUid: owner.uid,
       userTonightId: ownerTonightId,
       userName: owner.name,
-      userPhotoUrl: owner.primaryPhotoUrl || '',
+      userPhotoUrl: ownerThumb,
       role: 'owner',
       status: 'approved',
       joinedAt: serverTimestamp(),
@@ -522,12 +554,13 @@ export async function followEntity(
           ? target.network.name
           : target.crew.name;
 
+    const followerThumb = await toCompactThumb(me.primaryPhotoUrl);
     batch.set(doc(db, 'follows', followDocId), {
       id: followDocId,
       followerUid: me.uid,
       followerTonightId: me.tonightId || '',
       followerName: me.name,
-      followerPhotoUrl: me.primaryPhotoUrl || '',
+      followerPhotoUrl: followerThumb,
       targetType,
       targetId,
       targetCode,
@@ -670,6 +703,7 @@ export async function requestToJoinEntity(
         ? Array.from(new Set([ownerUid, ...(target.crew.adminUids || [])])).slice(0, 12)
         : [ownerUid];
 
+    const applicantThumb = await toCompactThumb(me.primaryPhotoUrl);
     const batch = writeBatch(db);
     if (existingReqSnap.exists()) {
       const existingData = existingReqSnap.data() as JoinRequest;
@@ -681,7 +715,7 @@ export async function requestToJoinEntity(
         message: message.trim().slice(0, 240),
         applicantTonightId: me.tonightId || '',
         applicantName: me.name,
-        applicantPhotoUrl: me.primaryPhotoUrl || '',
+        applicantPhotoUrl: applicantThumb,
         reviewedByUid: '',
         reviewerUids,
         updatedAt: serverTimestamp(),
@@ -698,7 +732,7 @@ export async function requestToJoinEntity(
         applicantUid: me.uid,
         applicantTonightId: me.tonightId || '',
         applicantName: me.name,
-        applicantPhotoUrl: me.primaryPhotoUrl || '',
+        applicantPhotoUrl: applicantThumb,
         message: message.trim().slice(0, 240),
         status: 'pending',
         reviewedByUid: '',
@@ -962,15 +996,72 @@ export async function fetchUserFollowersAndFollowing(uid: string): Promise<{
       query(
         collection(db, 'follows'),
         where('targetType', '==', 'user'),
-        where('targetId', '==', uid)
+        where('targetId', '==', uid),
+        limit(120)
       )
     ),
-    getDocs(query(collection(db, 'follows'), where('followerUid', '==', uid))),
+    getDocs(query(collection(db, 'follows'), where('followerUid', '==', uid), limit(120))),
   ]);
   return {
     followers: followersSnap.docs.map((d) => d.data() as FollowRecord),
     following: followingSnap.docs.map((d) => d.data() as FollowRecord),
   };
+}
+
+export async function fetchEntityFollowers(
+  targetType: 'network' | 'crew',
+  targetId: string
+): Promise<FollowRecord[]> {
+  const snap = await getDocs(
+    query(
+      collection(db, 'follows'),
+      where('targetType', '==', targetType),
+      where('targetId', '==', targetId),
+      limit(120)
+    )
+  );
+  return snap.docs.map((d) => d.data() as FollowRecord);
+}
+
+export interface ResolvedCodeEntity {
+  kind: 'user' | 'network' | 'crew';
+  user?: UserProfile;
+  network?: Network;
+  crew?: Crew;
+}
+
+/**
+ * Resolves any permanent TON-*, NET-*, or CREW-* ID in at most 2 Firestore reads,
+ * allowing exact-ID search and deep links to scale to unlimited users/networks/crews.
+ */
+export async function resolveEntityByCode(rawCode: string): Promise<ResolvedCodeEntity | null> {
+  const code = rawCode.trim().toUpperCase();
+  if (!/^(TON|NET|CREW)-[A-Z0-9]{6,10}$/.test(code)) {
+    return null;
+  }
+  try {
+    const idSnap = await getDoc(doc(db, 'uniqueIds', code));
+    if (!idSnap.exists()) return null;
+    const rec = idSnap.data() as UniqueIdRecord;
+    if (rec.entityType === 'user') {
+      const userSnap = await getDoc(doc(db, 'users', rec.targetId));
+      if (!userSnap.exists()) return null;
+      return { kind: 'user', user: userSnap.data() as UserProfile };
+    }
+    if (rec.entityType === 'network') {
+      const netSnap = await getDoc(doc(db, 'networks', rec.targetId));
+      if (!netSnap.exists()) return null;
+      return { kind: 'network', network: netSnap.data() as Network };
+    }
+    if (rec.entityType === 'crew') {
+      const crewSnap = await getDoc(doc(db, 'crews', rec.targetId));
+      if (!crewSnap.exists()) return null;
+      return { kind: 'crew', crew: crewSnap.data() as Crew };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function buildBlockedUidSet(

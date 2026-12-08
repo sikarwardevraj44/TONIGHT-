@@ -36,6 +36,7 @@ import {
   cancelJoinRequest,
   declineJoinRequest,
   deleteCrewCompletely,
+  fetchEntityFollowers,
   followEntity,
   removeOrLeaveCrewMember,
   requestToJoinEntity,
@@ -77,6 +78,7 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showFollowersModal, setShowFollowersModal] = useState(false);
+  const [loadedFollowers, setLoadedFollowers] = useState<FollowRecord[] | null>(null);
   const [showManageModal, setShowManageModal] = useState(false);
   const [manageTab, setManageTab] = useState<'requests' | 'members' | 'admins' | 'edit'>('requests');
   const [showJoinPrompt, setShowJoinPrompt] = useState(false);
@@ -120,16 +122,25 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
     (f) => f.followerUid === me.uid && f.targetType === 'crew' && f.targetId === crew.id
   );
 
-  const crewFollowers = useMemo(
-    () =>
-      follows.filter(
-        (f) =>
-          f.targetType === 'crew' &&
-          f.targetId === crew.id &&
-          !blockedUids.has(f.followerUid)
-      ),
-    [follows, crew.id, blockedUids]
-  );
+  const crewFollowers = useMemo(() => {
+    const source = loadedFollowers !== null ? loadedFollowers : follows;
+    return source.filter(
+      (f) =>
+        f.targetType === 'crew' &&
+        f.targetId === crew.id &&
+        !blockedUids.has(f.followerUid)
+    );
+  }, [loadedFollowers, follows, crew.id, blockedUids]);
+
+  const openFollowersModal = async () => {
+    setShowFollowersModal(true);
+    try {
+      const list = await fetchEntityFollowers('crew', crew.id);
+      setLoadedFollowers(list);
+    } catch {
+      // Fall back to locally cached follows
+    }
+  };
 
   const myJoinRequest = joinRequests.find(
     (r) =>
@@ -472,7 +483,7 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setShowFollowersModal(true)}
+              onClick={() => void openFollowersModal()}
               className="rounded-2xl bg-[#07050C] border border-white/10 hover:border-violet-500/35 px-4 py-3 text-left cursor-pointer"
             >
               <p className="text-xl font-display font-bold text-white font-mono-tabular">
