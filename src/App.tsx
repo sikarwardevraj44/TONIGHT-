@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocFromServer, limit, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import {
   Bell,
   Compass,
@@ -101,6 +101,8 @@ function TonightAppShell() {
 
   // Core User State
   const [profileLoading, setProfileLoading] = useState(true);
+  const [loadedProfileUid, setLoadedProfileUid] = useState<string | null>(null);
+  const [profileLoadError, setProfileLoadError] = useState('');
   const [me, setMe] = useState<UserProfile | null>(null);
   const [myPrivate, setMyPrivate] = useState<UserPrivate | null>(null);
   const [myPhotos, setMyPhotos] = useState<UserPhoto[]>([]);
@@ -176,13 +178,18 @@ function TonightAppShell() {
     const unsub = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthReady(true);
+      setProfileLoadError('');
       if (!user) {
         setMe(null);
+        setLoadedProfileUid(null);
         setMyPrivate(null);
         setMyPhotos([]);
         setMyAdminDoc(null);
         setAdminSessionToken(null);
         setProfileLoading(false);
+      } else {
+        setLoadedProfileUid(null);
+        setProfileLoading(true);
       }
     });
     return () => unsub();
@@ -210,20 +217,64 @@ function TonightAppShell() {
     if (!authReady || !authUser) return;
 
     const uid = authUser.uid;
+    let active = true;
     setProfileLoading(true);
+    setProfileLoadError('');
 
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
       onSnapshot(
         doc(db, 'users', uid),
-        (snap) => {
-          setMe(snap.exists() ? (snap.data() as UserProfile) : null);
-          setProfileLoading(false);
+        async (snap) => {
+          if (!active) return;
+          if (snap.exists()) {
+            setMe(snap.data() as UserProfile);
+            setLoadedProfileUid(uid);
+            setProfileLoadError('');
+            setProfileLoading(false);
+            return;
+          }
+          // Confirm against Firestore server before concluding no profile exists for this UID
+          try {
+            const serverSnap = await getDocFromServer(doc(db, 'users', uid));
+            if (!active) return;
+            setMe(serverSnap.exists() ? (serverSnap.data() as UserProfile) : null);
+            setLoadedProfileUid(uid);
+            setProfileLoadError('');
+            setProfileLoading(false);
+          } catch (serverErr) {
+            if (!active) return;
+            const raw = serverErr instanceof Error ? serverErr.message : '';
+            setMe(null);
+            setProfileLoadError(
+              raw.toLowerCase().includes('quota')
+                ? 'Database daily quota was temporarily reached while loading your profile.'
+                : 'Unable to verify your saved profile on the server. Check your connection and retry.'
+            );
+            setLoadedProfileUid(uid);
+            setProfileLoading(false);
+          }
         },
-        (err) => {
-          setProfileLoading(false);
-          handleFirestoreError(err, OperationType.GET, `users/${uid}`, true);
+        async (err) => {
+          if (!active) return;
+          try {
+            const fallbackSnap = await getDoc(doc(db, 'users', uid));
+            if (!active) return;
+            setMe(fallbackSnap.exists() ? (fallbackSnap.data() as UserProfile) : null);
+            setLoadedProfileUid(uid);
+            setProfileLoadError('');
+            setProfileLoading(false);
+          } catch (fallbackErr) {
+            if (!active) return;
+            const raw = fallbackErr instanceof Error ? fallbackErr.message : err instanceof Error ? err.message : '';
+            setProfileLoadError(
+              raw.toLowerCase().includes('quota')
+                ? 'Database daily quota was temporarily reached while loading your profile.'
+                : 'Unable to reach your saved profile right now. Check your connection and retry.'
+            );
+            setProfileLoading(false);
+          }
         }
       )
     );
@@ -527,7 +578,10 @@ function TonightAppShell() {
       )
     );
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      active = false;
+      unsubs.forEach((u) => u());
+    };
   }, [authReady, authUser, authRefreshTick]);
 
   // Scoped detail-view member listeners: load approved members ONLY for the actively viewed Network or Crew
@@ -949,6 +1003,16 @@ function TonightAppShell() {
         setTab('networks');
         setSelectedNetworkId(null);
         setSelectedCrewId(n.relatedId);
+      } else if (n.relatedId) {
+        void getDoc(doc(db, 'users', n.relatedId))
+          .then((snap) => {
+            if (snap.exists()) {
+              setViewedUserProfile(snap.data() as UserProfile);
+            } else {
+              setTab('networks');
+            }
+          })
+          .catch(() => setTab('networks'));
       } else {
         setTab('networks');
       }
@@ -1007,7 +1071,7 @@ function TonightAppShell() {
     }
 
     // 3. Loading Profile
-    if (profileLoading) {
+    if (profileLoading || loadedProfileUid !== authUser.uid) {
       return (
         <div className="min-h-screen bg-[#06050A] flex items-center justify-center p-6">
           <div className="text-center space-y-3">
@@ -1020,6 +1084,40 @@ function TonightAppShell() {
               {brandName}
             </div>
             <p className="text-xs text-zinc-500">Loading your pass...</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (profileLoadError && !me) {
+      return (
+        <div className="min-h-screen bg-[#06050A] flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl bg-[#100D18] border border-amber-500/30 p-7 text-center space-y-4">
+            <img
+              src={brandLogo}
+              alt={`${brandName} logo`}
+              className="w-11 h-11 object-contain drop-shadow-[0_0_16px_rgba(168,85,247,0.75)] mx-auto"
+            />
+            <h2 className="text-xl font-display font-bold text-white">
+              Unable to Load Profile
+            </h2>
+            <p className="text-xs text-zinc-300 leading-relaxed">{profileLoadError}</p>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setAuthRefreshTick((t) => t + 1)}
+                className="flex-1 min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                Retry Loading Profile
+              </button>
+              <button
+                type="button"
+                onClick={() => signOut(auth)}
+                className="flex-1 min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-zinc-200 text-xs font-semibold cursor-pointer"
+              >
+                Switch Account
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -1434,6 +1532,7 @@ function TonightAppShell() {
                   setSelectedNetworkId(null);
                   setSelectedCrewId(crew.id);
                 }}
+                onOpenUser={(u) => setViewedUserProfile(u)}
               />
             )}
 
@@ -1539,9 +1638,10 @@ function TonightAppShell() {
 
         <UserProfileModal
           open={Boolean(viewedUserProfile)}
-          user={viewedUserProfile}
+          user={viewedUserProfile ? usersById[viewedUserProfile.uid] || viewedUserProfile : null}
           me={me}
           myPrivate={myPrivate}
+          allUsersById={usersById}
           networks={networks}
           crews={crews}
           networkMembers={networkMembers}

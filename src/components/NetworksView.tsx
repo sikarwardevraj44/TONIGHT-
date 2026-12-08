@@ -33,6 +33,7 @@ import {
   rankGlobalSearchResults,
   requestToJoinEntity,
   resolveEntityByCode,
+  searchUsersFallback,
   unfollowEntity,
 } from '../lib/networkService';
 import { CrewDetailView } from './CrewDetailView';
@@ -107,32 +108,60 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   const avatarRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const clean = globalQuery.trim().toUpperCase();
-    if (!/^(TON|NET|CREW)-[A-Z0-9]{6,10}$/.test(clean)) return;
-    const alreadyLocal =
-      users.some((u) => (u.tonightId || '').toUpperCase() === clean) ||
-      networks.some((n) => n.netId.toUpperCase() === clean) ||
-      crews.some((c) => c.crewId.toUpperCase() === clean);
-    if (alreadyLocal) return;
+    const raw = globalQuery.trim();
+    const clean = raw.toUpperCase();
+    const isCode = /^(TON|NET|CREW)-[A-Z0-9]{6,10}$/.test(clean);
+
+    if (isCode) {
+      const alreadyLocal =
+        users.some((u) => (u.tonightId || '').toUpperCase() === clean) ||
+        networks.some((n) => n.netId.toUpperCase() === clean) ||
+        crews.some((c) => c.crewId.toUpperCase() === clean);
+      if (alreadyLocal) return;
+
+      let cancelled = false;
+      const timer = window.setTimeout(async () => {
+        const resolved = await resolveEntityByCode(clean);
+        if (cancelled || !resolved) return;
+        if (resolved.kind === 'user' && resolved.user) {
+          setRemoteUsers((prev) =>
+            prev.some((u) => u.uid === resolved.user!.uid) ? prev : [...prev, resolved.user!]
+          );
+        } else if (resolved.kind === 'network' && resolved.network) {
+          setRemoteNetworks((prev) =>
+            prev.some((n) => n.id === resolved.network!.id) ? prev : [...prev, resolved.network!]
+          );
+        } else if (resolved.kind === 'crew' && resolved.crew) {
+          setRemoteCrews((prev) =>
+            prev.some((c) => c.id === resolved.crew!.id) ? prev : [...prev, resolved.crew!]
+          );
+        }
+      }, 220);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
+    const cleanLower = raw.replace(/^@/, '').toLowerCase();
+    if (cleanLower.length < 2) return;
+    const hasLocalUserHit = users.some(
+      (u) =>
+        (u.username || '').toLowerCase().includes(cleanLower) ||
+        u.name.toLowerCase().includes(cleanLower)
+    );
+    if (hasLocalUserHit) return;
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const resolved = await resolveEntityByCode(clean);
-      if (cancelled || !resolved) return;
-      if (resolved.kind === 'user' && resolved.user) {
-        setRemoteUsers((prev) =>
-          prev.some((u) => u.uid === resolved.user!.uid) ? prev : [...prev, resolved.user!]
-        );
-      } else if (resolved.kind === 'network' && resolved.network) {
-        setRemoteNetworks((prev) =>
-          prev.some((n) => n.id === resolved.network!.id) ? prev : [...prev, resolved.network!]
-        );
-      } else if (resolved.kind === 'crew' && resolved.crew) {
-        setRemoteCrews((prev) =>
-          prev.some((c) => c.id === resolved.crew!.id) ? prev : [...prev, resolved.crew!]
-        );
-      }
-    }, 220);
+      const found = await searchUsersFallback(raw);
+      if (cancelled || found.length === 0) return;
+      setRemoteUsers((prev) => {
+        const map = new Map(prev.map((u) => [u.uid, u]));
+        found.forEach((u) => map.set(u.uid, u));
+        return Array.from(map.values());
+      });
+    }, 300);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -393,7 +422,7 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
 
   const renderNetworkCard = (net: Network) => {
     const coverSrc = getSafeImageSrc(net.coverImage);
-    const avatarSrc = getSafeImageSrc(net.avatarImage || net.coverImage);
+    const avatarSrc = getSafeImageSrc(net.avatarImage);
     const ownerProfile = allUsersById[net.ownerUid];
     const ownerPhoto = getSafeImageSrc(ownerProfile?.primaryPhotoUrl || net.ownerPhotoUrl);
     const ownerName = ownerProfile?.name || net.ownerName;
@@ -505,7 +534,40 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (ownerProfile) onOpenUser(ownerProfile);
+                onOpenUser(
+                  ownerProfile || {
+                    uid: net.ownerUid,
+                    tonightId: net.ownerTonightId || '',
+                    username: '',
+                    name: net.ownerName || 'Host',
+                    age: 21,
+                    gender: 'Other',
+                    city: net.city,
+                    bio: '',
+                    musicPreferences: [],
+                    nightlifeVibe: 'Nightlife',
+                    crewMode: 'Solo',
+                    nightlifeStatus: 'Going Out Tonight',
+                    selectedClubId: '',
+                    selectedClubName: '',
+                    primaryPhotoId: '',
+                    primaryPhotoUrl: net.ownerPhotoUrl || '',
+                    auraScore: 0,
+                    auraBadges: [],
+                    isVerified: false,
+                    isFeatured: false,
+                    accountStatus: 'active',
+                    showAura: false,
+                    discoverable: true,
+                    isPrivateProfile: false,
+                    followerCount: 0,
+                    followingCount: 0,
+                    referralCode: '',
+                    referredByCode: '',
+                    createdAt: me.createdAt,
+                    updatedAt: me.updatedAt,
+                  }
+                );
               }}
               className="w-full rounded-xl bg-[#07050C] hover:bg-white/5 border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
@@ -565,12 +627,15 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             disabled={busyId === `follow_${net.id}`}
             onClick={async () => {
               setBusyId(`follow_${net.id}`);
+              setErrorMsg('');
               try {
                 if (isFollowing) {
                   await unfollowEntity(me, { type: 'network', network: net });
                 } else {
                   await followEntity(me, { type: 'network', network: net });
                 }
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : 'Unable to update follow status.');
               } finally {
                 setBusyId(null);
               }
@@ -650,7 +715,12 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setShowCreateModal(true)}
+          onClick={() => {
+            setNetAvatar('');
+            setNetCover('');
+            setErrorMsg('');
+            setShowCreateModal(true);
+          }}
           className="min-h-[44px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -711,10 +781,21 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
               <div className="grid sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
                 {searchHits.slice(0, 20).map((hit) => {
                   const img = getSafeImageSrc(hit.imageUrl);
+                  const hitUser = hit.kind === 'user' ? hit.user : undefined;
+                  const isSelfHit = Boolean(hitUser && hitUser.uid === me.uid);
+                  const isFollowingHitUser = Boolean(
+                    hitUser &&
+                      follows.some(
+                        (f) =>
+                          f.followerUid === me.uid &&
+                          f.targetType === 'user' &&
+                          f.targetId === hitUser.uid
+                      )
+                  );
                   return (
                     <div
                       key={`${hit.kind}_${hit.id}`}
-                      className={`rounded-xl p-3 border flex items-center justify-between gap-3 ${
+                      className={`rounded-xl p-3 border flex items-center justify-between gap-2.5 ${
                         hit.exactIdMatch
                           ? 'bg-violet-950/40 border-[#FACC15]/50'
                           : 'bg-[#100D18] border-white/10'
@@ -758,17 +839,64 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
                         </div>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (hit.kind === 'user' && hit.user) onOpenUser(hit.user);
-                          else if (hit.kind === 'network' && hit.network) onSelectNetwork(hit.network);
-                          else if (hit.kind === 'crew' && hit.crew) onSelectCrew(hit.crew);
-                        }}
-                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
-                      >
-                        Open
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {hitUser && !isSelfHit && (
+                          <button
+                            type="button"
+                            disabled={busyId === `follow_user_${hitUser.uid}`}
+                            onClick={async () => {
+                              setBusyId(`follow_user_${hitUser.uid}`);
+                              setErrorMsg('');
+                              setStatusMsg('');
+                              try {
+                                if (isFollowingHitUser) {
+                                  await unfollowEntity(me, { type: 'user', user: hitUser });
+                                  setStatusMsg(`Unfollowed ${hitUser.name}.`);
+                                } else {
+                                  await followEntity(me, { type: 'user', user: hitUser });
+                                  setStatusMsg(`Now following ${hitUser.name}.`);
+                                }
+                              } catch (err) {
+                                setErrorMsg(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to update follow status.'
+                                );
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className={`min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              isFollowingHitUser
+                                ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white'
+                                : 'bg-[#FACC15] hover:bg-[#EAB308] text-black'
+                            }`}
+                          >
+                            {isFollowingHitUser ? (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Following</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3.5 h-3.5" />
+                                <span>Follow</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (hit.kind === 'user' && hit.user) onOpenUser(hit.user);
+                            else if (hit.kind === 'network' && hit.network) onSelectNetwork(hit.network);
+                            else if (hit.kind === 'crew' && hit.crew) onSelectCrew(hit.crew);
+                          }}
+                          className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                        >
+                          Open
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -922,9 +1050,9 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 rounded-full overflow-hidden bg-violet-950 shrink-0">
-                      {getSafeImageSrc(c.avatarImage || c.coverImage) ? (
+                      {getSafeImageSrc(c.avatarImage) ? (
                         <img
-                          src={getSafeImageSrc(c.avatarImage || c.coverImage)}
+                          src={getSafeImageSrc(c.avatarImage)}
                           alt={c.name}
                           className="w-full h-full object-cover"
                         />
@@ -1127,46 +1255,107 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <input
-                  ref={avatarRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setNetAvatar(await compressImageFile(f, 512));
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => avatarRef.current?.click()}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <ImagePlus className="w-4 h-4 text-violet-400" />
-                  <span>{netAvatar ? 'Avatar Ready' : 'Network Avatar'}</span>
-                </button>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-zinc-300">
+                    Network Avatar (Circle)
+                  </span>
+                  {netAvatar && (
+                    <button
+                      type="button"
+                      onClick={() => setNetAvatar('')}
+                      className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-full overflow-hidden border border-violet-500/40 bg-[#140E22] shrink-0 flex items-center justify-center">
+                    {netAvatar ? (
+                      <img src={netAvatar} alt="Avatar preview" className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-sm font-display font-bold text-violet-300">
+                        {(netName || 'N').slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    ref={avatarRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        setNetAvatar(await compressImageFile(f, 512));
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Unable to process avatar image.');
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => avatarRef.current?.click()}
+                    className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-violet-400" />
+                    <span>{netAvatar ? 'Change Avatar' : 'Upload Avatar'}</span>
+                  </button>
+                </div>
               </div>
-              <div>
-                <input
-                  ref={coverRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setNetCover(await compressImageFile(f, 960));
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => coverRef.current?.click()}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <ImagePlus className="w-4 h-4 text-[#FACC15]" />
-                  <span>{netCover ? 'Cover Ready' : 'Cover Photo'}</span>
-                </button>
+
+              <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-zinc-300">
+                    Cover Banner (Header)
+                  </span>
+                  {netCover && (
+                    <button
+                      type="button"
+                      onClick={() => setNetCover('')}
+                      className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="w-20 h-12 rounded-xl overflow-hidden border border-white/15 bg-gradient-to-br from-violet-950/70 to-[#140E22] shrink-0 flex items-center justify-center">
+                    {netCover ? (
+                      <img src={netCover} alt="Cover preview" className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-[10px] text-zinc-500">Banner</span>
+                    )}
+                  </div>
+                  <input
+                    ref={coverRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!f) return;
+                      try {
+                        setNetCover(await compressImageFile(f, 960));
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Unable to process cover image.');
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => coverRef.current?.click()}
+                    className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-[#FACC15]" />
+                    <span>{netCover ? 'Change Cover' : 'Upload Cover'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 

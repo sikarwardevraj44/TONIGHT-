@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { signOut, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import { Camera, Check, ImagePlus, LogOut, ShieldAlert, Star, Trash2 } from 'lucide-react';
 import {
   AuthProviderType,
@@ -11,7 +12,7 @@ import {
   NightlifeStatus,
   UserPhoto,
 } from '../types';
-import { auth } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { compressImageFile, getSafeImageSrc, TONIGHT_LOGO_IMAGE } from '../lib/imageUtils';
 import { createOrUpdateProfile, deleteUserPhoto, setPrimaryUserPhoto, uploadUserPhoto } from '../lib/nightlifeService';
 import { mintUniqueId } from '../lib/networkService';
@@ -133,6 +134,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
     setSaving(true);
     try {
+      const existingSnap = await getDoc(doc(db, 'users', authUser.uid));
+      if (existingSnap.exists()) {
+        onComplete();
+        return;
+      }
+
       const tonightId = mintedTonightId || (await mintUniqueId('user'));
       if (!mintedTonightId) {
         setMintedTonightId(tonightId);
@@ -233,6 +240,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <p className="text-sm text-zinc-400">
                 Real photos, music taste, and where you are heading tonight. Strictly {minAge}+.
               </p>
+              {(authUser.email || authUser.phoneNumber) && (
+                <p className="text-xs text-violet-300 font-medium pt-0.5">
+                  Signed in as <span className="text-white">{authUser.email || authUser.phoneNumber}</span> · If your profile is on another sign-in method or email, tap Switch Account.
+                </p>
+              )}
             </div>
           </div>
           <button

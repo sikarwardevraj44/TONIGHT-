@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   query,
   serverTimestamp,
@@ -514,6 +515,22 @@ export async function deleteCrewCompletely(crew: Crew, parentNetwork?: Network |
   }
 }
 
+function formatFollowError(error: unknown, action: 'follow' | 'unfollow'): Error {
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return new Error(
+      action === 'follow'
+        ? 'Unable to follow this account. Either a safety block is active or the account is unavailable.'
+        : 'Unable to unfollow right now. Please refresh and try again.'
+    );
+  }
+  if (lower.includes('offline') || lower.includes('network')) {
+    return new Error('Network unavailable. Check your connection and try again.');
+  }
+  return error instanceof Error ? error : new Error(`Unable to ${action} right now.`);
+}
+
 export async function followEntity(
   me: UserProfile,
   target:
@@ -541,25 +558,27 @@ export async function followEntity(
     if (existingFollow.exists()) return;
 
     const batch = writeBatch(db);
-    const targetCode =
+    const targetCode = (
       target.type === 'user'
         ? target.user.tonightId || ''
         : target.type === 'network'
           ? target.network.netId
-          : target.crew.crewId;
-    const targetName =
+          : target.crew.crewId
+    ).slice(0, 24);
+    const targetName = (
       target.type === 'user'
         ? target.user.name
         : target.type === 'network'
           ? target.network.name
-          : target.crew.name;
+          : target.crew.name
+    ).slice(0, 80);
 
     const followerThumb = await toCompactThumb(me.primaryPhotoUrl);
     batch.set(doc(db, 'follows', followDocId), {
       id: followDocId,
       followerUid: me.uid,
-      followerTonightId: me.tonightId || '',
-      followerName: me.name,
+      followerTonightId: (me.tonightId || '').slice(0, 24),
+      followerName: (me.name || 'Member').slice(0, 80),
       followerPhotoUrl: followerThumb,
       targetType,
       targetId,
@@ -571,21 +590,21 @@ export async function followEntity(
 
     if (target.type === 'user') {
       batch.update(doc(db, 'users', targetId), {
-        followerCount: (target.user.followerCount || 0) + 1,
+        followerCount: increment(1),
         updatedAt: serverTimestamp(),
       });
       batch.update(doc(db, 'users', me.uid), {
-        followingCount: (me.followingCount || 0) + 1,
+        followingCount: increment(1),
         updatedAt: serverTimestamp(),
       });
     } else if (target.type === 'network') {
       batch.update(doc(db, 'networks', targetId), {
-        followerCount: (target.network.followerCount || 0) + 1,
+        followerCount: increment(1),
         updatedAt: serverTimestamp(),
       });
     } else {
       batch.update(doc(db, 'crews', targetId), {
-        followerCount: (target.crew.followerCount || 0) + 1,
+        followerCount: increment(1),
         updatedAt: serverTimestamp(),
       });
     }
@@ -596,16 +615,18 @@ export async function followEntity(
         id: notifId,
         userId: targetOwnerUid,
         type: 'follow',
-        title:
+        title: (
           targetType === 'user'
             ? 'New Follower'
             : targetType === 'network'
               ? `New Follower · ${targetName}`
-              : `New Crew Follower · ${targetName}`,
-        body:
+              : `New Crew Follower · ${targetName}`
+        ).slice(0, 120),
+        body: (
           targetType === 'user'
             ? `${me.name} (${me.tonightId || 'TONIGHT'}) started following you.`
-            : `${me.name} is now following ${targetName}.`,
+            : `${me.name} is now following ${targetName}.`
+        ).slice(0, 300),
         relatedId: targetType === 'user' ? me.uid : targetId,
         read: false,
         createdAt: serverTimestamp(),
@@ -614,7 +635,8 @@ export async function followEntity(
 
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `follows/${followDocId}`);
+    console.error('Follow failed:', error);
+    throw formatFollowError(error, 'follow');
   }
 }
 
@@ -635,36 +657,54 @@ export async function unfollowEntity(
   const followDocId = `${me.uid}_${targetType}_${targetId}`;
 
   try {
-    const existingFollow = await getDoc(doc(db, 'follows', followDocId));
+    const targetRef =
+      target.type === 'user'
+        ? doc(db, 'users', targetId)
+        : target.type === 'network'
+          ? doc(db, 'networks', targetId)
+          : doc(db, 'crews', targetId);
+
+    const [existingFollow, targetSnap, meSnap] = await Promise.all([
+      getDoc(doc(db, 'follows', followDocId)),
+      getDoc(targetRef),
+      target.type === 'user' ? getDoc(doc(db, 'users', me.uid)) : Promise.resolve(null),
+    ]);
+
     if (!existingFollow.exists()) return;
 
     const batch = writeBatch(db);
     batch.delete(existingFollow.ref);
 
-    if (target.type === 'user') {
-      batch.update(doc(db, 'users', targetId), {
-        followerCount: Math.max(0, (target.user.followerCount || 1) - 1),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'users', me.uid), {
-        followingCount: Math.max(0, (me.followingCount || 1) - 1),
-        updatedAt: serverTimestamp(),
-      });
-    } else if (target.type === 'network') {
-      batch.update(doc(db, 'networks', targetId), {
-        followerCount: Math.max(0, (target.network.followerCount || 1) - 1),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(doc(db, 'crews', targetId), {
-        followerCount: Math.max(0, (target.crew.followerCount || 1) - 1),
-        updatedAt: serverTimestamp(),
-      });
+    if (targetSnap.exists()) {
+      const targetData = targetSnap.data() as Record<string, unknown>;
+      const curFollowers = Number(targetData.followerCount ?? 0);
+      const isTargetActive =
+        target.type === 'user'
+          ? targetData.accountStatus === 'active'
+          : targetData.status === 'active';
+      if (isTargetActive && curFollowers > 0) {
+        batch.update(targetRef, {
+          followerCount: increment(-1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    if (target.type === 'user' && meSnap && meSnap.exists()) {
+      const meData = meSnap.data() as Record<string, unknown>;
+      const curFollowing = Number(meData.followingCount ?? 0);
+      if (meData.accountStatus === 'active' && curFollowing > 0) {
+        batch.update(doc(db, 'users', me.uid), {
+          followingCount: increment(-1),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `follows/${followDocId}`);
+    console.error('Unfollow failed:', error);
+    throw formatFollowError(error, 'unfollow');
   }
 }
 
@@ -1061,6 +1101,25 @@ export async function resolveEntityByCode(rawCode: string): Promise<ResolvedCode
     return null;
   } catch {
     return null;
+  }
+}
+
+export async function searchUsersFallback(rawQuery: string): Promise<UserProfile[]> {
+  const clean = rawQuery.trim().replace(/^@/, '').toLowerCase();
+  if (clean.length < 2) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users'),
+        where('accountStatus', '==', 'active'),
+        where('username', '>=', clean),
+        where('username', '<=', `${clean}\uf8ff`),
+        limit(8)
+      )
+    );
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch {
+    return [];
   }
 }
 

@@ -1,12 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Camera,
   Check,
   Clock,
   Copy,
   Flag,
   Globe,
   Grid,
+  ImagePlus,
   List,
   Lock,
   QrCode,
@@ -99,6 +101,23 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
   const [editAvatar, setEditAvatar] = useState(crew.avatarImage);
   const editCoverRef = useRef<HTMLInputElement | null>(null);
   const editAvatarRef = useRef<HTMLInputElement | null>(null);
+  const heroCoverRef = useRef<HTMLInputElement | null>(null);
+  const heroAvatarRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setEditName(crew.name);
+    setEditDesc(crew.description);
+    setEditVisibility(crew.visibility);
+    setEditCover(crew.coverImage);
+    setEditAvatar(crew.avatarImage);
+  }, [
+    crew.id,
+    crew.name,
+    crew.description,
+    crew.visibility,
+    crew.coverImage,
+    crew.avatarImage,
+  ]);
 
   const isOwner = crew.ownerUid === me.uid;
   const isCrewAdmin = isOwner || crew.adminUids.includes(me.uid);
@@ -179,22 +198,36 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
       return;
     }
     onOpenUser({
-      ...me,
       uid,
-      name: fallbackName,
-      primaryPhotoUrl: fallbackPhoto,
       tonightId: fallbackTid,
+      username: '',
+      name: fallbackName,
       age: 21,
-      bio: '',
+      gender: 'Other',
       city: parentNetwork?.city || me.city,
+      bio: '',
+      musicPreferences: [],
+      nightlifeVibe: 'Nightlife',
+      crewMode: 'Solo',
+      nightlifeStatus: 'Going Out Tonight',
       selectedClubId: '',
       selectedClubName: '',
-      isVerified: false,
-      isFeatured: false,
-      showAura: false,
+      primaryPhotoId: '',
+      primaryPhotoUrl: fallbackPhoto,
       auraScore: 0,
       auraBadges: [],
-      musicPreferences: [],
+      isVerified: false,
+      isFeatured: false,
+      accountStatus: 'active',
+      showAura: false,
+      discoverable: true,
+      isPrivateProfile: false,
+      followerCount: 0,
+      followingCount: 0,
+      referralCode: '',
+      referredByCode: '',
+      createdAt: me.createdAt,
+      updatedAt: me.updatedAt,
     });
   };
 
@@ -277,7 +310,7 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
   };
 
   const coverSrc = getSafeImageSrc(crew.coverImage);
-  const avatarSrc = getSafeImageSrc(crew.avatarImage || crew.coverImage);
+  const avatarSrc = getSafeImageSrc(crew.avatarImage);
 
   return (
     <div className="space-y-6">
@@ -341,18 +374,111 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
             <img src={coverSrc} alt={crew.name} className="w-full h-full object-cover" />
           )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-[#100D18]/40 to-transparent" />
+          {isCrewAdmin && (
+            <>
+              <input
+                ref={heroCoverRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setBusyAction(true);
+                  setErrorMsg('');
+                  try {
+                    const nextCover = await compressImageFile(file, 960);
+                    await updateCrewDetails(
+                      crew,
+                      {
+                        name: crew.name,
+                        description: crew.description,
+                        coverImage: nextCover,
+                        avatarImage: crew.avatarImage || '',
+                        visibility: crew.visibility,
+                      },
+                      false
+                    );
+                    setStatusMsg('Crew cover photo updated.');
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Unable to update crew cover.');
+                  } finally {
+                    setBusyAction(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => heroCoverRef.current?.click()}
+                className="absolute top-3 right-3 z-10 min-h-[34px] px-3 rounded-xl bg-black/70 hover:bg-black/85 border border-white/15 text-[11px] font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-[#FACC15]" />
+                <span>{coverSrc ? 'Change Cover' : 'Add Cover'}</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div className="px-5 sm:px-7 pb-6 -mt-12 relative z-10 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div className="flex items-end gap-4 min-w-0">
-              <div className="w-20 h-20 rounded-full overflow-hidden border-4 border-[#100D18] bg-[#181228] shrink-0 shadow-xl">
-                {avatarSrc ? (
-                  <img src={avatarSrc} alt={crew.name} className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center font-display font-bold text-2xl text-[#FACC15]">
-                    {crew.name.slice(0, 1).toUpperCase()}
-                  </div>
+              <div className="relative shrink-0">
+                <div className="w-20 h-20 rounded-full overflow-hidden border-4 border-[#100D18] bg-[#181228] shadow-xl">
+                  {avatarSrc ? (
+                    <img src={avatarSrc} alt={crew.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center font-display font-bold text-2xl text-[#FACC15]">
+                      {crew.name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                </div>
+                {isCrewAdmin && (
+                  <>
+                    <input
+                      ref={heroAvatarRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setBusyAction(true);
+                        setErrorMsg('');
+                        try {
+                          const nextAvatar = await compressImageFile(file, 512);
+                          await updateCrewDetails(
+                            crew,
+                            {
+                              name: crew.name,
+                              description: crew.description,
+                              coverImage: crew.coverImage || '',
+                              avatarImage: nextAvatar,
+                              visibility: crew.visibility,
+                            },
+                            false
+                          );
+                          setStatusMsg('Crew avatar updated.');
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Unable to update crew avatar.');
+                        } finally {
+                          setBusyAction(false);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => heroAvatarRef.current?.click()}
+                      className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-[#FACC15] hover:bg-[#EAB308] border-2 border-[#100D18] text-black flex items-center justify-center shadow-lg cursor-pointer"
+                      aria-label="Upload Crew Avatar"
+                      title="Upload Crew Avatar"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -967,44 +1093,115 @@ export const CrewDetailView: React.FC<CrewDetailViewProps> = ({
 
               {manageTab === 'edit' && (
                 <form onSubmit={handleSaveCrewEdit} className="space-y-4 text-xs">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <input
-                        ref={editAvatarRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          if (f) setEditAvatar(await compressImageFile(f, 512));
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => editAvatarRef.current?.click()}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 border border-white/10 text-white font-semibold cursor-pointer"
-                      >
-                        Change Avatar
-                      </button>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-zinc-300">
+                          Crew Avatar (Circle)
+                        </span>
+                        {editAvatar && (
+                          <button
+                            type="button"
+                            onClick={() => setEditAvatar('')}
+                            className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-12 rounded-full overflow-hidden border border-violet-500/40 bg-[#140E22] shrink-0 flex items-center justify-center">
+                          {getSafeImageSrc(editAvatar) ? (
+                            <img
+                              src={getSafeImageSrc(editAvatar)}
+                              alt="Crew avatar preview"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-sm font-display font-bold text-[#FACC15]">
+                              {(editName || crew.name).slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          ref={editAvatarRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            try {
+                              setEditAvatar(await compressImageFile(f, 512));
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to process crew avatar.');
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => editAvatarRef.current?.click()}
+                          className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5 text-violet-400" />
+                          <span>{editAvatar ? 'Change Avatar' : 'Upload Avatar'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <input
-                        ref={editCoverRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          if (f) setEditCover(await compressImageFile(f, 960));
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => editCoverRef.current?.click()}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-white/5 border border-white/10 text-white font-semibold cursor-pointer"
-                      >
-                        Change Cover
-                      </button>
+
+                    <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-zinc-300">
+                          Crew Cover (Banner)
+                        </span>
+                        {editCover && (
+                          <button
+                            type="button"
+                            onClick={() => setEditCover('')}
+                            className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div className="w-20 h-12 rounded-xl overflow-hidden border border-white/15 bg-gradient-to-br from-violet-950/70 to-[#140E22] shrink-0 flex items-center justify-center">
+                          {getSafeImageSrc(editCover) ? (
+                            <img
+                              src={getSafeImageSrc(editCover)}
+                              alt="Crew cover preview"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-zinc-500">Banner</span>
+                          )}
+                        </div>
+                        <input
+                          ref={editCoverRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            try {
+                              setEditCover(await compressImageFile(f, 960));
+                            } catch (err) {
+                              setErrorMsg(err instanceof Error ? err.message : 'Unable to process crew cover.');
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => editCoverRef.current?.click()}
+                          className="flex-1 min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5 text-[#FACC15]" />
+                          <span>{editCover ? 'Change Cover' : 'Upload Cover'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <div>

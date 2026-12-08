@@ -79,6 +79,7 @@ interface ProfileViewProps {
   onNavigate: (tab: AppTab) => void;
   onOpenNetwork?: (network: Network) => void;
   onOpenCrew?: (crew: Crew) => void;
+  onOpenUser?: (user: UserProfile) => void;
 }
 
 const GENRE_THEME_ICONS = [Disc3, Headphones, Sparkles, Flame, Zap, Music];
@@ -100,6 +101,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onNavigate,
   onOpenNetwork,
   onOpenCrew,
+  onOpenUser,
 }) => {
   const minAge = settings?.minAge || DEFAULT_APP_SETTINGS.minAge;
   const auraEnabled = settings?.features?.auraScoreEnabled ?? true;
@@ -728,9 +730,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-9 h-9 rounded-full overflow-hidden bg-violet-950 shrink-0">
-                          {getSafeImageSrc(net.avatarImage || net.coverImage) ? (
+                          {getSafeImageSrc(net.avatarImage) ? (
                             <img
-                              src={getSafeImageSrc(net.avatarImage || net.coverImage)}
+                              src={getSafeImageSrc(net.avatarImage)}
                               alt={net.name}
                               className="w-full h-full object-cover"
                             />
@@ -1330,24 +1332,84 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {(followModal === 'followers' ? followersList : followingList).length === 0 ? (
                   <p className="text-xs text-zinc-500 py-6 text-center">No entries yet.</p>
                 ) : (
-                  (followModal === 'followers' ? followersList : followingList).map((row) => (
-                    <div
-                      key={row.id}
-                      className="rounded-2xl bg-[#07050C] border border-white/10 p-3 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-white truncate">
-                          {followModal === 'followers' ? row.followerName : row.targetName}
-                        </p>
-                        <p className="text-[11px] font-mono-tabular text-zinc-400">
-                          {followModal === 'followers' ? row.followerTonightId : row.targetCode}
-                        </p>
-                      </div>
-                      <span className="text-[10px] uppercase text-violet-300 shrink-0">
-                        {followModal === 'followers' ? 'Follower' : row.targetType}
-                      </span>
-                    </div>
-                  ))
+                  (followModal === 'followers' ? followersList : followingList).map((row) => {
+                    const label = followModal === 'followers' ? row.followerName : row.targetName;
+                    const code = followModal === 'followers' ? row.followerTonightId : row.targetCode;
+                    const personUid =
+                      followModal === 'followers'
+                        ? row.followerUid
+                        : row.targetType === 'user'
+                          ? row.targetId
+                          : null;
+                    const handleRowTap = () => {
+                      if (personUid && onOpenUser) {
+                        const existing = usersById[personUid];
+                        setFollowModal(null);
+                        onOpenUser(
+                          existing || {
+                            uid: personUid,
+                            tonightId: code || '',
+                            username: '',
+                            name: label || 'Member',
+                            age: 21,
+                            gender: 'Other',
+                            city: me.city,
+                            bio: '',
+                            musicPreferences: [],
+                            nightlifeVibe: 'Nightlife',
+                            crewMode: 'Solo',
+                            nightlifeStatus: 'Going Out Tonight',
+                            selectedClubId: '',
+                            selectedClubName: '',
+                            primaryPhotoId: '',
+                            primaryPhotoUrl: followModal === 'followers' ? row.followerPhotoUrl || '' : '',
+                            auraScore: 0,
+                            auraBadges: [],
+                            isVerified: false,
+                            isFeatured: false,
+                            accountStatus: 'active',
+                            showAura: false,
+                            discoverable: true,
+                            isPrivateProfile: false,
+                            followerCount: 0,
+                            followingCount: 0,
+                            referralCode: '',
+                            referredByCode: '',
+                            createdAt: me.createdAt,
+                            updatedAt: me.updatedAt,
+                          }
+                        );
+                      } else if (followModal === 'following' && row.targetType === 'network' && onOpenNetwork) {
+                        const net = networks.find((n) => n.id === row.targetId);
+                        if (net) {
+                          setFollowModal(null);
+                          onOpenNetwork(net);
+                        }
+                      } else if (followModal === 'following' && row.targetType === 'crew' && onOpenCrew) {
+                        const crew = crews.find((c) => c.id === row.targetId);
+                        if (crew) {
+                          setFollowModal(null);
+                          onOpenCrew(crew);
+                        }
+                      }
+                    };
+                    return (
+                      <button
+                        key={row.id}
+                        type="button"
+                        onClick={handleRowTap}
+                        className="w-full text-left rounded-2xl bg-[#07050C] hover:bg-white/5 border border-white/10 p-3 flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white truncate">{label}</p>
+                          <p className="text-[11px] font-mono-tabular text-zinc-400">{code}</p>
+                        </div>
+                        <span className="text-[10px] uppercase text-violet-300 shrink-0">
+                          {followModal === 'followers' ? 'View' : row.targetType}
+                        </span>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             )}

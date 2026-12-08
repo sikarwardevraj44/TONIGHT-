@@ -33,7 +33,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onLogoTrigger,
 }) => {
   const [tab, setTab] = useState<AuthTab>('google');
-  const [emailMode, setEmailMode] = useState<'signin' | 'register'>('register');
+  const [emailMode, setEmailMode] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('+91');
@@ -109,13 +109,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (code === 'auth/user-not-found' || code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
       setErrorMsg(
         emailMode === 'signin'
-          ? 'Incorrect email or password. If creating a new account, switch to Register / Create Account.'
+          ? 'Incorrect email or password. If you originally signed up using Google or Apple, use that sign-in tab above to open your existing profile.'
           : 'Unable to authenticate with these credentials.'
       );
       return;
     }
     if (code === 'auth/email-already-in-use') {
-      setErrorMsg('An account with this email already exists. Switch to Sign In to log in.');
+      setEmailMode('signin');
+      setErrorMsg('An account with this email already exists. Switched to Sign In — enter your password to open your profile.');
       return;
     }
     if (code === 'auth/weak-password') {
