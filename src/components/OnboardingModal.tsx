@@ -47,6 +47,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [stagedPhotos, setStagedPhotos] = useState<{ id: string; data: string; primary: boolean }[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [mintedTonightId, setMintedTonightId] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -132,7 +133,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
     setSaving(true);
     try {
-      // Upload staged photos to cloud storage first so profile creation includes primary photo atomically
+      const tonightId = mintedTonightId || (await mintUniqueId('user'));
+      if (!mintedTonightId) {
+        setMintedTonightId(tonightId);
+      }
+
+      // Upload staged photos to cloud storage after ID mint succeeds so profile creation includes primary photo atomically
       let currentPhotos = [...photos];
       const primaryPhoto = currentPhotos.find((p) => p.isPrimary) || currentPhotos[0] || null;
       let primaryPhotoId = primaryPhoto?.id || '';
@@ -167,7 +173,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         setStagedPhotos((prev) => prev.filter((p) => p.id !== item.id));
       }
 
-      const tonightId = await mintUniqueId('user');
       const chosenClub = clubs.find((c) => c.id === selectedClubId) || null;
       await createOrUpdateProfile(
         authUser.uid,

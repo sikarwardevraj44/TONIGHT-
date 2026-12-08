@@ -84,23 +84,35 @@ export async function mintUniqueId(entityType: UniqueEntityType): Promise<string
   }
 
   for (let attempt = 0; attempt < 5; attempt++) {
-    const idToken = await user.getIdToken();
+    const idToken = await user.getIdToken(attempt > 0);
     const res = await fetch('/api/ids/mint', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
+        'X-Firebase-Id-Token': idToken,
       },
-      body: JSON.stringify({ entityType }),
+      body: JSON.stringify({ entityType, firebaseIdToken: idToken }),
     });
 
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Failed to mint unique identifier on server.');
+    const rawText = await res.text();
+    let parsed: { code?: string; error?: string } = {};
+    try {
+      parsed = rawText ? (JSON.parse(rawText) as { code?: string; error?: string }) : {};
+    } catch {
+      parsed = {};
     }
 
-    const data = (await res.json()) as { code?: string };
-    const code = (data.code || '').trim().toUpperCase();
+    if (!res.ok) {
+      if (res.status === 401 && attempt === 0) {
+        continue;
+      }
+      throw new Error(
+        parsed.error ||
+          `Unable to mint permanent ID (HTTP ${res.status}). Please refresh the page and try again.`
+      );
+    }
+
+    const code = (parsed.code || '').trim().toUpperCase();
     if (!code) continue;
 
     const existingSnap = await getDoc(doc(db, 'uniqueIds', code));

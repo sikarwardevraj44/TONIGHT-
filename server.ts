@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -13,11 +14,19 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // Load Firebase client project ID safely for ID token verification (requires no IAM role)
 let firebaseProjectId = '';
 try {
-  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
-    if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-      firebaseProjectId = parsed.projectId;
+  const serverDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(serverDir, 'firebase-applet-config.json'),
+    path.resolve(serverDir, '..', 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        firebaseProjectId = parsed.projectId;
+        break;
+      }
     }
   }
 } catch {
@@ -193,17 +202,32 @@ async function resolveCallerIdentity(
 
 async function resolveFirebaseBearerIdentity(
   req: Request
-): Promise<{ uid: string; email: string } | null> {
+): Promise<{ identity: { uid: string; email: string } | null; reason?: string }> {
+  const bodyToken = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+  const customHeaderRaw = req.headers['x-firebase-id-token'];
+  const headerToken =
+    typeof customHeaderRaw === 'string'
+      ? customHeaderRaw.trim()
+      : Array.isArray(customHeaderRaw)
+        ? (customHeaderRaw[0] || '').trim()
+        : '';
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  if (!token || token.length < 20) return null;
-  if (!adminAuth) return null;
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  const token = bodyToken || headerToken || bearerToken;
+  if (!token || token.length < 20) {
+    return { identity: null, reason: 'Authenticated Firebase ID token required to mint permanent IDs.' };
+  }
+  if (!adminAuth) {
+    return { identity: null, reason: 'Firebase project configuration is missing on the server.' };
+  }
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    return { uid: decoded.uid, email: decoded.email || '' };
-  } catch {
-    return null;
+    return { identity: { uid: decoded.uid, email: decoded.email || '' } };
+  } catch (err) {
+    console.error('verifyIdToken failed for /api/ids/mint:', err instanceof Error ? err.message : String(err));
+    return { identity: null, reason: 'Could not verify your sign-in session. Please refresh or sign in again.' };
   }
 }
 
@@ -240,33 +264,40 @@ async function startServer() {
   });
 
   app.post('/api/ids/mint', async (req: Request, res: Response) => {
-    const identity = await resolveFirebaseBearerIdentity(req);
-    if (!identity) {
-      res.status(401).json({ error: 'Authenticated Firebase ID token required to mint permanent IDs.' });
-      return;
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({
+          error: reason || 'Authenticated Firebase ID token required to mint permanent IDs.',
+        });
+        return;
+      }
+
+      const rawType = typeof req.body?.entityType === 'string' ? req.body.entityType.trim() : '';
+      if (rawType !== 'user' && rawType !== 'network' && rawType !== 'crew') {
+        res.status(400).json({ error: 'entityType must be user, network, or crew.' });
+        return;
+      }
+
+      const code = generateCryptoUniqueId(rawType);
+      const issuedAt = Date.now();
+      const signature = crypto
+        .createHmac('sha256', SESSION_SIGNING_SECRET)
+        .update(`${rawType}:${code}:${identity.uid}:${issuedAt}`)
+        .digest('hex');
+
+      res.json({
+        ok: true,
+        code,
+        entityType: rawType,
+        issuedByUid: identity.uid,
+        issuedAt,
+        signature,
+      });
+    } catch (err) {
+      console.error('Error in POST /api/ids/mint:', err);
+      res.status(500).json({ error: 'Server failed to generate permanent ID. Please retry.' });
     }
-
-    const rawType = typeof req.body?.entityType === 'string' ? req.body.entityType.trim() : '';
-    if (rawType !== 'user' && rawType !== 'network' && rawType !== 'crew') {
-      res.status(400).json({ error: 'entityType must be user, network, or crew.' });
-      return;
-    }
-
-    const code = generateCryptoUniqueId(rawType);
-    const issuedAt = Date.now();
-    const signature = crypto
-      .createHmac('sha256', SESSION_SIGNING_SECRET)
-      .update(`${rawType}:${code}:${identity.uid}:${issuedAt}`)
-      .digest('hex');
-
-    res.json({
-      ok: true,
-      code,
-      entityType: rawType,
-      issuedByUid: identity.uid,
-      issuedAt,
-      signature,
-    });
   });
 
   app.get('/api/admin/status', (req: Request, res: Response) => {
