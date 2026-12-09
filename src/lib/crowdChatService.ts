@@ -168,7 +168,7 @@ export async function inviteUserToCrowdGroup(
   if (!canModifyCrowdMembers(group, host.uid)) {
     throw new Error(
       group.hostLocked
-        ? 'Members cannot be modified after choosing a promoter host.'
+        ? 'Members cannot be removed or modified after choosing a promoter host.'
         : 'Cannot invite members to an expired or locked group.'
     );
   }
@@ -179,7 +179,7 @@ export async function inviteUserToCrowdGroup(
     throw new Error('Cannot invite a blocked account.');
   }
   if (group.members.length >= 25) {
-    throw new Error('MY CROWD groups support up to 25 members per 24-hour session.');
+    throw new Error('MY CROWD groups support up to 25 members per session.');
   }
   const existing = group.members.find((m) => m.uid === targetUser.uid);
   if (existing && existing.status === 'accepted') {
@@ -220,7 +220,7 @@ export async function inviteUserToCrowdGroup(
       userId: targetUser.uid,
       type: 'crowd_invite',
       title: `MY CROWD Invite · ${group.title}`,
-      body: `${host.name} (${host.tonightId || 'Host'}) invited you to join their 24h crowd${group.clubName ? ` for ${group.clubName}` : ''}.`,
+      body: `${host.name} (${host.tonightId || 'Host'}) invited you to join their crowd${group.clubName ? ` for ${group.clubName}` : ''}.`,
       relatedId: group.id,
       read: false,
       createdAt: serverTimestamp(),
@@ -237,7 +237,7 @@ export async function respondToCrowdInvite(
   accept: boolean
 ): Promise<void> {
   if (isTemporaryExpired(group)) {
-    throw new Error('This 24-hour crowd invitation has expired.');
+    throw new Error('This crowd invitation has expired.');
   }
   if (group.hostLocked) {
     throw new Error('The host has already chosen a promoter and finalized the group.');
@@ -396,7 +396,7 @@ export async function openOrCreateCrowdGroupChat(
   group: TemporaryCrowdGroup
 ): Promise<TemporaryChatThread> {
   if (isTemporaryExpired(group)) {
-    throw new Error('This 24-hour MY CROWD group has expired.');
+    throw new Error('This MY CROWD group has expired.');
   }
   if (!group.acceptedUids.includes(me.uid)) {
     throw new Error('Only accepted members can access this crowd group chat.');
@@ -407,7 +407,7 @@ export async function openOrCreateCrowdGroupChat(
     if (existingSnap.exists()) {
       const existing = existingSnap.data() as TemporaryChatThread;
       if (isTemporaryExpired(existing)) {
-        throw new Error('This 24-hour group chat has expired.');
+        throw new Error('This group chat has expired.');
       }
       return existing;
     }
@@ -541,8 +541,8 @@ export async function chooseHostForCrowdGroup(
   const assignmentStatus = linkedBooking
     ? `${linkedBooking.assignmentStatus.replace(/_/g, ' ')} · ${linkedBooking.workflowStatus.replace(/_/g, ' ')}`
     : promoter.networkName
-      ? `Verified Network (${promoter.networkNetId || 'NET'}) · Active 24h`
-      : 'Host Selected · Active 24h';
+      ? `Verified Network (${promoter.networkNetId || 'NET'}) · Active`
+      : 'Host Selected · Active';
 
   const displayPromoterName = promoter.networkName
     ? `${promoter.name} · ${promoter.networkName}`.slice(0, 80)
@@ -727,7 +727,7 @@ export async function startOrRequestTemporaryChat(
     bookingId: '',
     bookingCode: '',
     assignmentStatus:
-      kind === 'promoter' ? 'Promoter Direct · 24h' : kind === 'direct_id' ? 'Request Pending' : 'Friend Chat',
+      kind === 'promoter' ? 'Promoter Direct' : kind === 'direct_id' ? 'Request Pending' : 'Friend Chat',
     sharedWhatsapp: '',
     whatsappSharedByUid: '',
     status: initialStatus,
@@ -765,7 +765,7 @@ export async function startOrRequestTemporaryChat(
         userId: target.uid,
         type: 'temp_chat_request',
         title: 'New Message Request',
-        body: `${me.name} (${me.tonightId || 'TONIGHT'}) sent a 24h message request via TONIGHT ID.`,
+        body: `${me.name} (${me.tonightId || 'TONIGHT'}) sent a message request via TONIGHT ID.`,
         relatedId: chatId,
         read: false,
         createdAt: serverTimestamp(),
@@ -824,7 +824,7 @@ export async function respondToTempChatRequest(
         userId: thread.initiatedByUid,
         type: 'temp_chat_accepted',
         title: 'Message Request Accepted',
-        body: `${me.name} accepted your message request. Your 24h chat is now open.`,
+        body: `${me.name} accepted your message request. Your chat is now open.`,
         relatedId: thread.id,
         read: false,
         createdAt: serverTimestamp(),
@@ -845,7 +845,7 @@ export async function sendTemporaryChatMessage(
   const clean = rawText.trim().slice(0, 1000);
   if (!clean) return;
   if (isTemporaryExpired(thread)) {
-    throw new Error('This 24-hour conversation has expired and can no longer receive messages.');
+    throw new Error('This conversation has expired and can no longer receive messages.');
   }
   if (thread.status !== 'accepted') {
     throw new Error('Wait until the recipient accepts the message request before chatting.');

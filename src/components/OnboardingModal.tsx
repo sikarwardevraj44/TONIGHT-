@@ -486,7 +486,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           {/* Preferred Club */}
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Tonight&apos;s Preferred Club {clubs.length === 0 ? '(Admin can add clubs in TONIGHT OS)' : ''}
+              Tonight&apos;s Preferred Club {clubs.length === 0 ? '(Clubs appear here once listed)' : ''}
             </label>
             <select
               value={selectedClubId}

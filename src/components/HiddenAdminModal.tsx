@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { signInWithPopup, signOut, User } from 'firebase/auth';
 import { ArrowRight, CheckCircle2, KeyRound, ShieldCheck, X } from 'lucide-react';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleAuthProvider } from '../lib/firebase';
 import { TONIGHT_LOGO_IMAGE } from '../lib/imageUtils';
 import { logAdminAction } from '../lib/nightlifeService';
 
@@ -82,9 +82,15 @@ export const HiddenAdminModal: React.FC<HiddenAdminModalProps> = ({
     return () => window.clearInterval(id);
   }, [open, lockSeconds]);
 
-  // Once both server passcode session AND Firebase Admin role are active, enter portal
+  const isOwnerEmail = Boolean(
+    authUser?.email &&
+      authUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+      authUser.emailVerified
+  );
+
+  // Once both server passcode session AND verified owner account are active, enter portal
   useEffect(() => {
-    if (open && verifiedToken && isAdmin) {
+    if (open && verifiedToken && isAdmin && isOwnerEmail) {
       if (authUser) {
         logAdminAction(
           authUser.uid,
@@ -98,7 +104,7 @@ export const HiddenAdminModal: React.FC<HiddenAdminModalProps> = ({
       }
       onAuthenticated(verifiedToken);
     }
-  }, [open, verifiedToken, isAdmin, authUser, onAuthenticated]);
+  }, [open, verifiedToken, isAdmin, isOwnerEmail, authUser, onAuthenticated]);
 
   if (!open) return null;
 
@@ -222,31 +228,25 @@ export const HiddenAdminModal: React.FC<HiddenAdminModalProps> = ({
           <div className="py-8 text-center text-xs text-zinc-400">
             Verifying security state...
           </div>
-        ) : verifiedToken && !isAdmin ? (
+        ) : !isOwnerEmail ? (
           <div className="space-y-4">
-            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-3.5 text-xs text-emerald-300 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Server passcode verified. Now authorize your Admin Firebase account.</span>
-            </div>
-
             {authUser ? (
-              <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 space-y-3 text-xs text-amber-200">
+              <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 space-y-3 text-xs text-rose-200">
                 <p>
-                  Signed in as <strong>{authUser.email || authUser.phoneNumber || authUser.uid}</strong>, which does not currently hold Admin permissions.
+                  TONIGHT OS is strictly restricted to the main owner account. Signed in as{' '}
+                  <strong>{authUser.email || authUser.phoneNumber || authUser.uid}</strong>.
                 </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await signOut(auth);
-                      await handleGoogleAdminLogin();
-                    }}
-                    disabled={submitting}
-                    className="flex-1 min-h-[42px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer"
-                  >
-                    Switch to Admin Google Account
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOut(auth);
+                    await handleGoogleAdminLogin();
+                  }}
+                  disabled={submitting}
+                  className="w-full min-h-[42px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer"
+                >
+                  Switch to Owner Google Account
+                </button>
               </div>
             ) : (
               <button
@@ -256,10 +256,17 @@ export const HiddenAdminModal: React.FC<HiddenAdminModalProps> = ({
                 className="w-full min-h-[46px] rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4" />
-                <span>{submitting ? 'Connecting...' : 'Sign In as Admin with Google'}</span>
+                <span>{submitting ? 'Connecting...' : 'Sign In as Owner with Google'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
+          </div>
+        ) : verifiedToken && !isAdmin ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-3.5 text-xs text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Owner identity &amp; passcode verified.</span>
+            </div>
           </div>
         ) : status?.requiresInitialSetup ? (
           <form onSubmit={handleClaimPasscode} className="space-y-4">

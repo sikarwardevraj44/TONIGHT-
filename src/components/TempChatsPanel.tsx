@@ -319,11 +319,11 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#FACC15]">
-              24-Hour Ephemeral Messaging
+              Direct &amp; Crowd Messaging
             </p>
             <h2 className="text-xl font-display font-bold text-white">CHATS</h2>
             <p className="text-xs text-zinc-400">
-              All group chats, host conversations, friend DMs, and ID requests auto-expire after 24 hours.
+              Group chats, host conversations, friend DMs, and ID requests clear automatically when a session expires.
             </p>
           </div>
 
@@ -449,7 +449,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                 Friends (Followers &amp; Following · {friendCandidates.length})
               </p>
               {friendCandidates.length === 0 ? (
-                <p className="text-[11px] text-zinc-500">Follow friends to start 24h DMs quickly.</p>
+                <p className="text-[11px] text-zinc-500">Follow friends to start DMs quickly.</p>
               ) : (
                 <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
                   {friendCandidates.slice(0, 10).map((u) => (
@@ -694,9 +694,9 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
           {!activeThread ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2">
               <Sparkles className="w-8 h-8 text-violet-400 opacity-80" />
-              <p className="text-sm font-bold text-white">Select a 24-Hour Conversation</p>
+              <p className="text-sm font-bold text-white">Select a Conversation</p>
               <p className="text-xs text-zinc-500 max-w-sm">
-                Messages and group chats permanently expire after 24 hours, while verified bookings, attendance, and payouts stay saved separately.
+                Temporary messages and group chats expire automatically, while verified bookings, attendance, and payouts stay saved separately.
               </p>
             </div>
           ) : (
@@ -899,7 +899,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                         {info.name} wants to message you
                       </p>
                       <p className="text-xs text-zinc-400 max-w-sm">
-                        Accepting opens a 24-hour conversation. Declining blocks repeated unsolicited requests from this sender. Personal phone numbers are never shared automatically.
+                        Accepting opens a private conversation. Declining blocks repeated unsolicited requests from this sender. Personal phone numbers are never shared automatically.
                       </p>
                       <div className="flex items-center gap-3">
                         <button
@@ -968,7 +968,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                       <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 max-h-[360px] py-2">
                         {messages.length === 0 ? (
                           <p className="text-xs text-zinc-500 text-center py-10">
-                            No messages yet. Messages in this thread auto-expire with the 24-hour timer ({formatRemainingCountdown(activeThread.expiresAt, nowMs)}).
+                            No messages yet. Active session countdown: {formatRemainingCountdown(activeThread.expiresAt, nowMs)}.
                           </p>
                         ) : (
                           messages.map((m) => {
@@ -1005,7 +1005,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                           value={draftText}
                           onChange={(e) => setDraftText(e.target.value)}
                           maxLength={1000}
-                          placeholder="Write a message (expires in 24h)..."
+                          placeholder="Write a message..."
                           className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white focus:outline-none focus:border-violet-400"
                         />
                         <button

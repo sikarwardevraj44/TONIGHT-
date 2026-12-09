@@ -53,27 +53,15 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
-      );
+      return isBootstrappedAdmin();
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
-      );
+      return isBootstrappedAdmin();
     }
 
     function hasAdminPermission(perm) {
-      return isSuperAdmin() || (
-        isAdmin() &&
-        perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
-      );
+      return perm is string && isBootstrappedAdmin();
     }
 
     function isPromoter() {

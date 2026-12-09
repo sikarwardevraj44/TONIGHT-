@@ -1138,7 +1138,7 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
               Network
             </h1>
             <p className="text-xs text-zinc-400">
-              Build 24-hour crowds, manage temporary chats, or run permanent nightlife networks.
+              Build crowds, manage chats, or run permanent nightlife networks.
             </p>
           </div>
 
@@ -1270,6 +1270,11 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             onSelectTempChatId(thread.id);
             onSubTabChange('chats');
           }}
+          onOpenNetwork={(net) => {
+            onSelectCrew(null);
+            onSelectNetwork(net);
+          }}
+          onOpenUser={onOpenUser}
         />
       )}
 

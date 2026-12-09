@@ -4,10 +4,12 @@ import {
   Check,
   Clock,
   Crown,
+  Globe,
   Lock,
   MessageSquare,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -66,6 +68,8 @@ interface MyCrowdPanelProps {
   networks?: Network[];
   networkMembers?: NetworkMember[];
   onOpenTempChat: (thread: TemporaryChatThread) => void;
+  onOpenNetwork?: (network: Network) => void;
+  onOpenUser?: (user: UserProfile) => void;
 }
 
 export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
@@ -81,6 +85,8 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
   networks = [],
   networkMembers = [],
   onOpenTempChat,
+  onOpenNetwork,
+  onOpenUser,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [createOpen, setCreateOpen] = useState(false);
@@ -111,6 +117,14 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
 
   const activeClubs = useMemo(() => clubs.filter((c) => c.isActive), [clubs]);
   const publishedEvents = useMemo(() => events.filter((e) => e.isPublished), [events]);
+
+  const networkById = useMemo(() => {
+    const map: Record<string, Network> = {};
+    networks.forEach((n) => {
+      map[n.id] = n;
+    });
+    return map;
+  }, [networks]);
 
   const activeGroups = useMemo(
     () => filterActiveTemporaryGroups(groups, blockedUids, nowMs),
@@ -274,7 +288,7 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
       setNewEventId('');
       setCreateOpen(false);
       setStatusMsg(
-        `24-hour MY CROWD "${created.title}" created. Invite members or tap CHOOSE YOUR HOST.`
+        `MY CROWD "${created.title}" created. Invite members or tap CHOOSE YOUR HOST.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create MY CROWD group.');
@@ -314,7 +328,7 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-3xl bg-[#100D18] border border-violet-500/20 p-5">
         <div className="space-y-1">
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#FACC15]">
-            24-Hour Ephemeral Groups
+            Crowd Builder
           </p>
           <h2 className="text-xl font-display font-bold text-white">MY CROWD</h2>
           <p className="text-xs text-zinc-400">
@@ -331,7 +345,7 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
           className="min-h-[44px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs flex items-center gap-2 self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>{createOpen ? 'Close Form' : 'New 24h Crowd'}</span>
+          <span>{createOpen ? 'Close Form' : 'New Crowd'}</span>
         </button>
       </div>
 
@@ -353,15 +367,14 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
         </div>
       )}
 
-      {/* Create 24-Hour Group Form */}
+      {/* Create Group Form */}
       {createOpen && (
         <form
           onSubmit={handleCreateGroup}
           className="rounded-3xl bg-[#100D18] border border-[#FACC15]/30 p-5 space-y-4 text-xs"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-display font-bold text-white">Create 24-Hour Crowd Group</h3>
-            <span className="font-mono-tabular text-[11px] text-amber-300">Max 24h lifespan</span>
+            <h3 className="text-base font-display font-bold text-white">Create Crowd Group</h3>
           </div>
 
           <div className="grid sm:grid-cols-3 gap-3">
@@ -426,7 +439,7 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
               disabled={creating}
               className="min-h-[44px] px-5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold cursor-pointer"
             >
-              {creating ? 'Creating...' : 'Launch 24h MY CROWD'}
+              {creating ? 'Creating...' : 'Launch MY CROWD'}
             </button>
           </div>
         </form>
@@ -515,9 +528,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
       {myJoinedOrHostedGroups.length === 0 ? (
         <div className="rounded-3xl bg-[#100D18] border border-white/10 p-10 text-center space-y-3">
           <Users className="w-10 h-10 text-violet-400 mx-auto opacity-80" />
-          <h3 className="text-base font-display font-bold text-white">No Active 24-Hour Crowds</h3>
+          <h3 className="text-base font-display font-bold text-white">No Active Crowds</h3>
           <p className="text-xs text-zinc-400 max-w-md mx-auto">
-            Create a 24-hour MY CROWD group to invite friends, confirm your crew, pick tonight&apos;s club, and choose a promoter host. Expired groups disappear automatically while booking &amp; audit records stay preserved.
+            Create a MY CROWD group to invite friends, confirm your crew, pick tonight&apos;s club, and choose a promoter host.
           </p>
         </div>
       ) : (
@@ -713,16 +726,16 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
                   </div>
                 )}
 
-                {/* CHOOSE YOUR HOST Selector */}
+                {/* CHOOSE YOUR HOST Selector — Full Profile Cards with Open & Choose Host */}
                 {isHost && hostPickerGroupId === group.id && !group.hostLocked && (
-                  <div className="rounded-2xl bg-[#07050C] border border-[#FACC15]/40 p-4 space-y-3">
+                  <div className="rounded-2xl bg-[#07050C] border border-[#FACC15]/40 p-4 space-y-4">
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <p className="text-xs font-bold text-[#FACC15]">
                           Select Promoter / Host for &ldquo;{group.title}&rdquo;
                         </p>
                         <p className="text-[11px] text-zinc-400">
-                          Choosing a host locks the member roster and automatically opens your 24h promoter chat.
+                          Explore any verified network or host profile with Open before choosing. Choosing a host locks the roster and opens your promoter chat.
                         </p>
                       </div>
                       <button
@@ -739,90 +752,261 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
                         No admin-verified permanent networks or club coordinators are currently active.
                       </p>
                     ) : (
-                      <div className="grid sm:grid-cols-2 gap-2.5">
+                      <div className="grid md:grid-cols-2 gap-4">
                         {hostOptions.map((opt) => {
-                          const img = getSafeImageSrc(opt.photoUrl);
                           const optKey = opt.optionKey || opt.uid;
+                          const net = opt.networkId ? networkById[opt.networkId] : undefined;
+                          const hostUser = allUsersById[opt.uid];
+                          const img = getSafeImageSrc(
+                            net?.avatarImage || opt.photoUrl || hostUser?.primaryPhotoUrl
+                          );
+                          const coverSrc = net ? getSafeImageSrc(net.coverImage) : '';
+
+                          const handlePickHost = async () => {
+                            setBusyKey(`pick_${group.id}_${optKey}`);
+                            setErrorMsg('');
+                            try {
+                              const linkedBooking =
+                                bookings.find(
+                                  (b) =>
+                                    b.id === group.bookingId ||
+                                    (group.eventId &&
+                                      b.eventId === group.eventId &&
+                                      b.sourcePromoterUid === me.uid)
+                                ) || null;
+                              const thread = await chooseHostForCrowdGroup(
+                                me,
+                                group,
+                                opt,
+                                linkedBooking
+                              );
+                              setHostPickerGroupId(null);
+                              setStatusMsg(
+                                `Chosen ${opt.networkName || opt.name} as host. Opening chat...`
+                              );
+                              onOpenTempChat(thread);
+                            } catch (err) {
+                              setErrorMsg(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to assign promoter host.'
+                              );
+                            } finally {
+                              setBusyKey(null);
+                            }
+                          };
+
+                          if (net) {
+                            const approvedCount = Math.max(
+                              net.memberCount || 0,
+                              networkMembers.filter(
+                                (m) => m.networkId === net.id && m.status === 'approved'
+                              ).length
+                            );
+                            const followerCount = Math.max(
+                              net.followerCount || 0,
+                              follows.filter(
+                                (f) => f.targetType === 'network' && f.targetId === net.id
+                              ).length
+                            );
+                            const ownerPhoto = getSafeImageSrc(
+                              hostUser?.primaryPhotoUrl || net.ownerPhotoUrl
+                            );
+
+                            return (
+                              <article
+                                key={optKey}
+                                className="rounded-2xl overflow-hidden bg-[#100D18] border border-emerald-500/30 flex flex-col justify-between"
+                              >
+                                <div>
+                                  <div
+                                    onClick={() => onOpenNetwork?.(net)}
+                                    className="relative h-28 bg-gradient-to-br from-violet-950/80 via-[#150E26] to-[#08060F] cursor-pointer"
+                                  >
+                                    {coverSrc && (
+                                      <img
+                                        src={coverSrc}
+                                        alt={net.name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    )}
+                                    <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-black/35 to-transparent" />
+                                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 text-[10px] font-mono-tabular font-bold text-[#FACC15] bg-black/75 px-2 py-1 rounded-lg">
+                                      <span>{net.netId}</span>
+                                      <span className="inline-flex items-center gap-0.5 font-sans text-emerald-300 border-l border-white/15 pl-1.5">
+                                        <ShieldCheck className="w-3 h-3" />
+                                        Verified
+                                      </span>
+                                    </div>
+                                    <div className="absolute top-2.5 right-2.5 text-[10px] font-semibold text-zinc-200 bg-black/75 px-2 py-1 rounded-lg flex items-center gap-1">
+                                      {net.visibility === 'private' ? (
+                                        <>
+                                          <Lock className="w-3 h-3 text-amber-300" />
+                                          <span>Private</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Globe className="w-3 h-3 text-emerald-400" />
+                                          <span>Public</span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="px-4 pb-3 -mt-7 relative z-10 space-y-2.5">
+                                    <div className="flex items-end gap-3">
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenNetwork?.(net)}
+                                        className="w-14 h-14 rounded-full overflow-hidden border-4 border-[#100D18] bg-[#19122B] shrink-0 cursor-pointer flex items-center justify-center"
+                                      >
+                                        {img ? (
+                                          <img
+                                            src={img}
+                                            alt={net.name}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <span className="font-display font-bold text-lg text-violet-300">
+                                            {net.name.slice(0, 1).toUpperCase()}
+                                          </span>
+                                        )}
+                                      </button>
+                                      <div className="min-w-0 flex-1 pb-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenNetwork?.(net)}
+                                          className="text-left block w-full cursor-pointer"
+                                        >
+                                          <h4 className="text-base font-display font-bold text-white hover:text-[#FACC15] transition-colors truncate">
+                                            {net.name}
+                                          </h4>
+                                        </button>
+                                        <p className="text-[11px] text-zinc-400 truncate">{net.city}</p>
+                                      </div>
+                                    </div>
+
+                                    {net.description && (
+                                      <p className="text-xs text-zinc-300 line-clamp-2 leading-relaxed">
+                                        {net.description}
+                                      </p>
+                                    )}
+
+                                    <div className="rounded-xl bg-[#07050C] border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <div className="w-6 h-6 rounded-full overflow-hidden bg-violet-950 shrink-0 flex items-center justify-center">
+                                          {ownerPhoto ? (
+                                            <img
+                                              src={ownerPhoto}
+                                              alt={opt.name}
+                                              className="w-full h-full object-cover"
+                                            />
+                                          ) : (
+                                            <span className="text-[10px] font-bold text-violet-300">
+                                              {opt.name.slice(0, 1).toUpperCase()}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="text-xs font-medium text-zinc-200 truncate">
+                                          Host: {opt.name}
+                                        </span>
+                                      </div>
+                                      <span className="text-[10px] font-mono-tabular text-amber-300 shrink-0">
+                                        {opt.tonightId || net.netId}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex items-center gap-4 text-[11px] text-zinc-400 font-mono-tabular">
+                                      <span>
+                                        <strong className="text-white">{approvedCount}</strong> members
+                                      </span>
+                                      <span>
+                                        <strong className="text-white">{followerCount}</strong> followers
+                                      </span>
+                                      <span>
+                                        <strong className="text-violet-300">
+                                          {net.crewCount || 0}
+                                        </strong>{' '}
+                                        crews
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="px-4 py-3 border-t border-white/10 flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenNetwork?.(net)}
+                                    className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                                  >
+                                    Open
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === `pick_${group.id}_${optKey}`}
+                                    onClick={handlePickHost}
+                                    className="flex-1 min-h-[38px] px-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Choose Host
+                                  </button>
+                                </div>
+                              </article>
+                            );
+                          }
+
                           return (
-                            <div
+                            <article
                               key={optKey}
-                              className={`rounded-xl p-3 flex items-center justify-between gap-3 border ${
-                                opt.isVerifiedNetwork
-                                  ? 'bg-[#120E1E] border-emerald-500/30'
-                                  : 'bg-[#100D18] border-white/10'
-                              }`}
+                              className="rounded-2xl p-4 bg-[#100D18] border border-white/10 flex flex-col justify-between gap-3"
                             >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div className="w-10 h-10 rounded-full overflow-hidden bg-violet-950 shrink-0 flex items-center justify-center">
+                              <div className="flex items-start gap-3 min-w-0">
+                                <div className="w-12 h-12 rounded-full overflow-hidden bg-violet-950 shrink-0 flex items-center justify-center">
                                   {img ? (
-                                    <img src={img} alt={opt.name} className="w-full h-full object-cover" />
+                                    <img
+                                      src={img}
+                                      alt={opt.name}
+                                      className="w-full h-full object-cover"
+                                    />
                                   ) : (
-                                    <span className="text-xs font-bold text-violet-300">
+                                    <span className="text-sm font-bold text-violet-300">
                                       {opt.name.slice(0, 1).toUpperCase()}
                                     </span>
                                   )}
                                 </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <p className="text-xs font-bold text-white truncate">
-                                      {opt.networkName ? opt.networkName : opt.name}
-                                    </p>
-                                    {opt.isVerifiedNetwork && (
-                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase shrink-0">
-                                        Verified
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[10px] font-mono-tabular text-amber-300 truncate">
-                                    {opt.networkNetId
-                                      ? `${opt.networkNetId} · Host: ${opt.name}`
-                                      : opt.tonightId || 'HOST'}
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <p className="text-sm font-bold text-white truncate">{opt.name}</p>
+                                  <p className="text-[11px] font-mono-tabular text-amber-300 truncate">
+                                    {opt.tonightId || 'VERIFIED HOST'}
                                   </p>
-                                  <p className="text-[10px] text-zinc-400 truncate">{opt.subtitle}</p>
+                                  <p className="text-xs text-zinc-400">{opt.subtitle}</p>
+                                  {hostUser?.bio && (
+                                    <p className="text-[11px] text-zinc-300 line-clamp-2 pt-1">
+                                      {hostUser.bio}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                disabled={busyKey === `pick_${group.id}_${optKey}`}
-                                onClick={async () => {
-                                  setBusyKey(`pick_${group.id}_${optKey}`);
-                                  setErrorMsg('');
-                                  try {
-                                    const linkedBooking =
-                                      bookings.find(
-                                        (b) =>
-                                          b.id === group.bookingId ||
-                                          (group.eventId &&
-                                            b.eventId === group.eventId &&
-                                            b.sourcePromoterUid === me.uid)
-                                      ) || null;
-                                    const thread = await chooseHostForCrowdGroup(
-                                      me,
-                                      group,
-                                      opt,
-                                      linkedBooking
-                                    );
-                                    setHostPickerGroupId(null);
-                                    setStatusMsg(
-                                      `Chosen ${opt.networkName || opt.name} as host. Opening chat...`
-                                    );
-                                    onOpenTempChat(thread);
-                                  } catch (err) {
-                                    setErrorMsg(
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Unable to assign promoter host.'
-                                    );
-                                  } finally {
-                                    setBusyKey(null);
-                                  }
-                                }}
-                                className="min-h-[38px] px-3 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-black text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                Choose Host
-                              </button>
-                            </div>
+                              <div className="flex items-center gap-2 pt-2 border-t border-white/10">
+                                {hostUser && onOpenUser && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenUser(hostUser)}
+                                    className="min-h-[38px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                                  >
+                                    Open
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `pick_${group.id}_${optKey}`}
+                                  onClick={handlePickHost}
+                                  className="flex-1 min-h-[38px] px-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold whitespace-nowrap cursor-pointer"
+                                >
+                                  Choose Host
+                                </button>
+                              </div>
+                            </article>
                           );
                         })}
                       </div>

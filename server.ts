@@ -186,18 +186,28 @@ function verifyAdminSession(authHeader?: string): AdminSessionPayload | null {
   }
 }
 
+const OWNER_ADMIN_EMAIL = 'sikarwardevraj44@gmail.com';
+
 async function resolveCallerIdentity(
   firebaseIdToken?: unknown
-): Promise<{ uid: string; email: string }> {
+): Promise<{ uid: string; email: string; emailVerified: boolean }> {
   if (typeof firebaseIdToken === 'string' && firebaseIdToken.length > 20 && adminAuth) {
     try {
       const decoded = await adminAuth.verifyIdToken(firebaseIdToken);
-      return { uid: decoded.uid, email: decoded.email || '' };
+      return {
+        uid: decoded.uid,
+        email: (decoded.email || '').toLowerCase(),
+        emailVerified: Boolean(decoded.email_verified),
+      };
     } catch {
-      return { uid: 'passcode_admin', email: '' };
+      return { uid: '', email: '', emailVerified: false };
     }
   }
-  return { uid: 'passcode_admin', email: '' };
+  return { uid: '', email: '', emailVerified: false };
+}
+
+function isOwnerIdentity(identity: { email: string; emailVerified: boolean }): boolean {
+  return identity.emailVerified && identity.email.toLowerCase() === OWNER_ADMIN_EMAIL;
 }
 
 async function resolveFirebaseBearerIdentity(
@@ -452,6 +462,14 @@ async function startServer() {
 
   // One-time inline setup/claim when ADMIN_PASSCODE env var is not configured yet
   app.post('/api/admin/claim', async (req: Request, res: Response) => {
+    const identity = await resolveCallerIdentity(req.body?.firebaseIdToken);
+    if (!isOwnerIdentity(identity)) {
+      res.status(403).json({
+        error: 'Access denied. TONIGHT OS is restricted to the main owner account.',
+      });
+      return;
+    }
+
     const envPass = getEnvPasscode();
     if (envPass || claimedPasscodeHash) {
       res.status(409).json({
@@ -467,7 +485,6 @@ async function startServer() {
     }
 
     claimedPasscodeHash = hashPasscode(passcode);
-    const identity = await resolveCallerIdentity(req.body?.firebaseIdToken);
     const session = signAdminSession(identity.uid, identity.email);
     res.json({
       ok: true,
@@ -478,6 +495,14 @@ async function startServer() {
   });
 
   app.post('/api/admin/verify-passcode', async (req: Request, res: Response) => {
+    const identity = await resolveCallerIdentity(req.body?.firebaseIdToken);
+    if (!isOwnerIdentity(identity)) {
+      res.status(403).json({
+        error: 'Access denied. TONIGHT OS is restricted to the main owner account.',
+      });
+      return;
+    }
+
     const clientKey = getClientKey(req);
     const lock = getLockoutState(clientKey);
     if (lock.lockedOut) {
@@ -520,7 +545,6 @@ async function startServer() {
     }
 
     attemptMap.delete(clientKey);
-    const identity = await resolveCallerIdentity(req.body?.firebaseIdToken);
     const session = signAdminSession(identity.uid, identity.email);
 
     res.json({
@@ -533,7 +557,7 @@ async function startServer() {
 
   app.get('/api/admin/verify-session', (req: Request, res: Response) => {
     const session = verifyAdminSession(req.headers.authorization);
-    if (!session) {
+    if (!session || session.email.toLowerCase() !== OWNER_ADMIN_EMAIL) {
       res.status(401).json({ valid: false });
       return;
     }
@@ -542,8 +566,8 @@ async function startServer() {
 
   app.post('/api/admin/change-passcode', (req: Request, res: Response) => {
     const session = verifyAdminSession(req.headers.authorization);
-    if (!session) {
-      res.status(401).json({ error: 'Active Super Admin session required.' });
+    if (!session || session.email.toLowerCase() !== OWNER_ADMIN_EMAIL) {
+      res.status(401).json({ error: 'Active owner Super Admin session required.' });
       return;
     }
 

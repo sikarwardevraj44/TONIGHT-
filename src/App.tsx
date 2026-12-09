@@ -208,7 +208,22 @@ function TonightAppShell() {
     };
   }, []);
 
+  const isVerifiedAuth = Boolean(
+    authUser && (authUser.emailVerified || Boolean(authUser.phoneNumber))
+  );
+
+  const isBootstrappedAdmin = Boolean(
+    authUser &&
+      authUser.email &&
+      authUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+      authUser.emailVerified
+  );
+
   const handleLogoTrigger = useCallback(() => {
+    if (!isBootstrappedAdmin) {
+      logoTapCountRef.current = 0;
+      return;
+    }
     logoTapCountRef.current += 1;
     if (logoTapTimerRef.current) {
       window.clearTimeout(logoTapTimerRef.current);
@@ -221,52 +236,20 @@ function TonightAppShell() {
     logoTapTimerRef.current = window.setTimeout(() => {
       logoTapCountRef.current = 0;
     }, 3000);
-  }, []);
+  }, [isBootstrappedAdmin]);
 
-  // Auth listener
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthReady(true);
-      setProfileLoadError('');
-      if (!user) {
-        setMe(null);
-        setLoadedProfileUid(null);
-        setMyPrivate(null);
-        setMyPhotos([]);
-        setMyAdminDoc(null);
-        setPromoterRecord(null);
-        setMyStaffRole(null);
-        setAdminSessionToken(null);
-        setTemporaryGroups([]);
-        setTemporaryChats([]);
-        setActiveTempChatId(null);
-        setProfileLoading(false);
-      } else {
-        setLoadedProfileUid(null);
-        setProfileLoading(true);
-      }
-    });
-    return () => unsub();
-  }, []);
-
-  const isVerifiedAuth = Boolean(
-    authUser && (authUser.emailVerified || Boolean(authUser.phoneNumber))
-  );
-
-  const isBootstrappedAdmin = Boolean(
-    authUser &&
-      authUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-      authUser.emailVerified
-  );
-
-  const isAdminDoc = Boolean(isVerifiedAuth && myAdminDoc && myAdminDoc.active);
-  const isAdmin = isBootstrappedAdmin || isAdminDoc;
-  const isSuperAdmin =
-    isBootstrappedAdmin ||
-    Boolean(isVerifiedAuth && myAdminDoc && myAdminDoc.active && myAdminDoc.role === 'super_admin');
+  // Only sikarwardevraj44@gmail.com can ever access TONIGHT OS
+  const isAdmin = isBootstrappedAdmin;
+  const isSuperAdmin = isBootstrappedAdmin;
   const isPromoter = Boolean(isVerifiedAuth && promoterRecord && promoterRecord.active);
   const isStaff = Boolean(isVerifiedAuth && myStaffRole && myStaffRole.active);
+
+  useEffect(() => {
+    if (!isBootstrappedAdmin) {
+      if (adminSessionToken) setAdminSessionToken(null);
+      if (hiddenAdminOpen) setHiddenAdminOpen(false);
+    }
+  }, [isBootstrappedAdmin, adminSessionToken, hiddenAdminOpen]);
 
   // Core user & real-time shell listeners (tightly scoped to minimize Firestore reads)
   useEffect(() => {
@@ -1266,7 +1249,7 @@ function TonightAppShell() {
     const target = temporaryChats.find((c) => c.id === activeTempChatId);
     if (target && isTemporaryExpired(target)) {
       setActiveTempChatId(null);
-      setExpiredNotice('Your active 24-hour conversation expired and was removed.');
+      setExpiredNotice('Your active conversation expired and was removed.');
     }
   }, [activeTempChatId, temporaryChats]);
 
@@ -1343,9 +1326,12 @@ function TonightAppShell() {
   const accentColor = appSettings?.accentColor || DEFAULT_APP_SETTINGS.accentColor;
 
   const handleNavigate = (nextTab: AppTab) => {
-    if (nextTab === 'admin' && isAdmin && !adminSessionToken) {
-      setHiddenAdminOpen(true);
-      return;
+    if (nextTab === 'admin') {
+      if (!isAdmin && !isPromoter) return;
+      if (isAdmin && !adminSessionToken) {
+        setHiddenAdminOpen(true);
+        return;
+      }
     }
     if (nextTab !== 'networks') {
       setNetworkSearchModalOpen(false);
@@ -1423,7 +1409,7 @@ function TonightAppShell() {
     } else if (n.type === 'crowd_invite' || n.type === 'crowd_invite_accepted') {
       const targetGroup = temporaryGroups.find((g) => g.id === n.relatedId);
       if (!targetGroup || isTemporaryExpired(targetGroup)) {
-        setExpiredNotice('This 24-hour MY CROWD group has expired and is no longer active.');
+        setExpiredNotice('This MY CROWD group has expired and is no longer active.');
         triggerTemporaryExpirySweep();
         return;
       }
@@ -1440,7 +1426,7 @@ function TonightAppShell() {
       const targetChat = temporaryChats.find((c) => c.id === n.relatedId);
       if (!targetChat || isTemporaryExpired(targetChat)) {
         setActiveTempChatId(null);
-        setExpiredNotice('This 24-hour conversation has expired and is no longer available.');
+        setExpiredNotice('This conversation has expired and is no longer available.');
         triggerTemporaryExpirySweep();
         return;
       }
