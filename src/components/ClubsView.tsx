@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Calendar,
   CheckCircle2,
   Clock,
@@ -30,6 +31,7 @@ interface ClubsViewProps {
   events: ClubEvent[];
   settings: AppSettings | null;
   onSelectClub: (club: Club) => Promise<void>;
+  onBack?: () => void;
 }
 
 export const ClubsView: React.FC<ClubsViewProps> = ({
@@ -38,6 +40,7 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
   events,
   settings,
   onSelectClub,
+  onBack,
 }) => {
   const activeClubs = clubs.filter((c) => c.isActive);
   const todayStr = getLocalDateStr();
@@ -78,6 +81,16 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
     <div className="space-y-6 pb-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-300 hover:text-white mb-2 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Home</span>
+            </button>
+          )}
           <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">
             {viewMode === 'clubs'
               ? settings?.clubsSectionTitle || DEFAULT_APP_SETTINGS.clubsSectionTitle

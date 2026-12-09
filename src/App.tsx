@@ -3,11 +3,11 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { collection, doc, getDoc, getDocFromServer, limit, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import {
   Bell,
-  Compass,
   Flame,
   Globe,
   Home,
   Layers,
+  QrCode,
   Shield,
   Ticket,
   User as UserIcon,
@@ -18,10 +18,16 @@ import {
   AppNotification,
   AppSettings,
   AppTab,
+  AssignmentHistoryRecord,
+  BookingDispute,
+  BookingEarning,
+  BusinessAuditLog,
   Club,
   ClubEvent,
   Crew,
   CrewMember,
+  CrowdBooking,
+  CrowdSubmission,
   DEFAULT_APP_SETTINGS,
   FollowRecord,
   GuestListRequest,
@@ -32,6 +38,8 @@ import {
   PromoterRole,
   ReferralRecord,
   SafetyReport,
+  StaffFeedback,
+  StaffRole,
   Swipe,
   UserBlockRecord,
   UserPhoto,
@@ -71,6 +79,7 @@ import { ProfileView } from './components/ProfileView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { AdminPortalView } from './components/AdminPortalView';
 import { HiddenAdminModal } from './components/HiddenAdminModal';
+import { StaffScannerView } from './components/StaffScannerView';
 import { UserProfileModal } from './components/UserProfileModal';
 
 function TonightAppShell() {
@@ -108,6 +117,7 @@ function TonightAppShell() {
   const [myPhotos, setMyPhotos] = useState<UserPhoto[]>([]);
   const [myAdminDoc, setMyAdminDoc] = useState<AdminRole | null>(null);
   const [promoterRecord, setPromoterRecord] = useState<PromoterRole | null>(null);
+  const [myStaffRole, setMyStaffRole] = useState<StaffRole | null>(null);
 
   // Live Platform Collections
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -129,6 +139,24 @@ function TonightAppShell() {
   const [adminLogs, setAdminLogs] = useState<AdminLog[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+
+  // Business Workflow Scoped State
+  const [myCrowdSubmissions, setMyCrowdSubmissions] = useState<CrowdSubmission[]>([]);
+  const [myCrowdBookings, setMyCrowdBookings] = useState<CrowdBooking[]>([]);
+  const [openPoolBookings, setOpenPoolBookings] = useState<CrowdBooking[]>([]);
+  const [myEarnings, setMyEarnings] = useState<BookingEarning[]>([]);
+  const [myDisputes, setMyDisputes] = useState<BookingDispute[]>([]);
+  const [myStaffFeedbacks, setMyStaffFeedbacks] = useState<StaffFeedback[]>([]);
+
+  // Admin / Ops / Scanner Full Business State (mounted only when needed)
+  const [adminStaffRoles, setAdminStaffRoles] = useState<StaffRole[]>([]);
+  const [adminCrowdSubmissions, setAdminCrowdSubmissions] = useState<CrowdSubmission[]>([]);
+  const [adminCrowdBookings, setAdminCrowdBookings] = useState<CrowdBooking[]>([]);
+  const [adminBookingEarnings, setAdminBookingEarnings] = useState<BookingEarning[]>([]);
+  const [adminBookingDisputes, setAdminBookingDisputes] = useState<BookingDispute[]>([]);
+  const [adminStaffFeedbacks, setAdminStaffFeedbacks] = useState<StaffFeedback[]>([]);
+  const [adminAssignmentHistory, setAdminAssignmentHistory] = useState<AssignmentHistoryRecord[]>([]);
+  const [adminBusinessAuditLogs, setAdminBusinessAuditLogs] = useState<BusinessAuditLog[]>([]);
 
   // Networks & Crowd Collections
   const [networks, setNetworks] = useState<Network[]>([]);
@@ -185,6 +213,8 @@ function TonightAppShell() {
         setMyPrivate(null);
         setMyPhotos([]);
         setMyAdminDoc(null);
+        setPromoterRecord(null);
+        setMyStaffRole(null);
         setAdminSessionToken(null);
         setProfileLoading(false);
       } else {
@@ -211,6 +241,7 @@ function TonightAppShell() {
     isBootstrappedAdmin ||
     Boolean(isVerifiedAuth && myAdminDoc && myAdminDoc.active && myAdminDoc.role === 'super_admin');
   const isPromoter = Boolean(isVerifiedAuth && promoterRecord && promoterRecord.active);
+  const isStaff = Boolean(isVerifiedAuth && myStaffRole && myStaffRole.active);
 
   // Core user & discovery listeners (gated behind authenticated user)
   useEffect(() => {
@@ -315,6 +346,79 @@ function TonightAppShell() {
         doc(db, 'promoters', uid),
         (snap) => setPromoterRecord(snap.exists() ? (snap.data() as PromoterRole) : null),
         () => setPromoterRecord(null)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'staff', uid),
+        (snap) => setMyStaffRole(snap.exists() ? (snap.data() as StaffRole) : null),
+        () => setMyStaffRole(null)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'crowdSubmissions'), where('sourcePromoterUid', '==', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as CrowdSubmission)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyCrowdSubmissions(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'crowdSubmissions/mine', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'crowdBookings'), where('participantUids', 'array-contains', uid), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as CrowdBooking)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyCrowdBookings(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'crowdBookings/mine', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'bookingEarnings'), where('participantUids', 'array-contains', uid), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as BookingEarning)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyEarnings(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'bookingEarnings/mine', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'bookingDisputes'), where('participantUids', 'array-contains', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as BookingDispute)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyDisputes(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'bookingDisputes/mine', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'staffFeedback'), where('targetPromoterUid', '==', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as StaffFeedback)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyStaffFeedbacks(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'staffFeedback/mine', true)
       )
     );
 
@@ -804,6 +908,97 @@ function TonightAppShell() {
           (err) => handleFirestoreError(err, OperationType.LIST, 'follows/admin')
         )
       );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'staff'), limit(100)),
+          (snap) => setAdminStaffRoles(snap.docs.map((d) => d.data() as StaffRole)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'staff/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'crowdSubmissions'), limit(150)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as CrowdSubmission)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminCrowdSubmissions(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crowdSubmissions/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'crowdBookings'), limit(150)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as CrowdBooking)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminCrowdBookings(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crowdBookings/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'bookingEarnings'), limit(150)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as BookingEarning)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminBookingEarnings(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'bookingEarnings/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'bookingDisputes'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as BookingDispute)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminBookingDisputes(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'bookingDisputes/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'staffFeedback'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as StaffFeedback)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminStaffFeedbacks(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'staffFeedback/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'assignmentHistory'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as AssignmentHistoryRecord)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminAssignmentHistory(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'assignmentHistory/admin', true)
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'businessAuditLogs'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as BusinessAuditLog)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminBusinessAuditLogs(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'businessAuditLogs/admin', true)
+        )
+      );
     } else if (isPromoter) {
       unsubs.push(
         onSnapshot(
@@ -827,6 +1022,51 @@ function TonightAppShell() {
 
     return () => unsubs.forEach((u) => u());
   }, [authReady, authUser, isVerifiedAuth, isAdmin, isPromoter, tab]);
+
+  // Scoped Open Assignment Pool for Promoters + Scanner Bookings when Staff/Admin opens Gate Scanner
+  useEffect(() => {
+    if (!authReady || !authUser || !isVerifiedAuth) return;
+    const unsubs: (() => void)[] = [];
+
+    if (isPromoter && (tab === 'networks' || tab === 'profile')) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'crowdBookings'),
+            where('assignmentStatus', 'in', [
+              'unassigned',
+              'offered',
+              'rejected_rerouting',
+              'expired_rerouting',
+              'unavailable_reopened',
+            ]),
+            limit(40)
+          ),
+          (snap) => setOpenPoolBookings(snap.docs.map((d) => d.data() as CrowdBooking)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crowdBookings/openPool', true)
+        )
+      );
+    } else {
+      setOpenPoolBookings([]);
+    }
+
+    if (tab === 'scanner' && (isAdmin || isStaff)) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'crowdBookings'), limit(150)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as CrowdBooking)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminCrowdBookings(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'crowdBookings/scanner', true)
+        )
+      );
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [authReady, authUser, isVerifiedAuth, isPromoter, isAdmin, isStaff, tab]);
 
   // Automatic backfill of permanent TONIGHT ID for existing user profiles
   useEffect(() => {
@@ -967,6 +1207,15 @@ function TonightAppShell() {
     ).length;
   }, [me, crews, joinRequests, blockedUids]);
 
+  const combinedBookings = useMemo(() => {
+    const map = new Map<string, CrowdBooking>();
+    myCrowdBookings.forEach((b) => map.set(b.id, b));
+    openPoolBookings.forEach((b) => map.set(b.id, b));
+    return Array.from(map.values()).sort(
+      (a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+    );
+  }, [myCrowdBookings, openPoolBookings]);
+
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
   const brandName = appSettings?.appName || DEFAULT_APP_SETTINGS.appName;
   const brandLogo = getSafeImageSrc(appSettings?.appLogoUrl, TONIGHT_LOGO_IMAGE);
@@ -986,9 +1235,22 @@ function TonightAppShell() {
       n.type === 'destination' ||
       n.type === 'confirmation' ||
       n.type === 'expiry' ||
-      n.type === 'guest_list'
+      n.type === 'guest_list' ||
+      n.type === 'booking_qr'
     ) {
       setTab('matches');
+    } else if (n.type === 'crowd_submission') {
+      setTab('networks');
+      setSelectedNetworkId(null);
+      setSelectedCrewId(null);
+      setNetworksSubTab('crowd_hub');
+    } else if (n.type === 'assignment') {
+      setTab('networks');
+      setSelectedNetworkId(null);
+      setSelectedCrewId(null);
+      setNetworksSubTab('assignments');
+    } else if (n.type === 'payout' || n.type === 'dispute' || n.type === 'feedback') {
+      setTab('profile');
     } else if (n.type === 'promotion') {
       setTab('clubs');
     } else if (n.type === 'follow') {
@@ -1203,8 +1465,17 @@ function TonightAppShell() {
               follows={follows}
               joinRequests={adminJoinRequests}
               userBlocks={adminUserBlocks}
+              staffRoles={adminStaffRoles}
+              crowdSubmissions={adminCrowdSubmissions}
+              crowdBookings={adminCrowdBookings}
+              bookingEarnings={adminBookingEarnings}
+              bookingDisputes={adminBookingDisputes}
+              staffFeedbacks={adminStaffFeedbacks}
+              assignmentHistory={adminAssignmentHistory}
+              businessAuditLogs={adminBusinessAuditLogs}
               settings={appSettings}
               onRequestPasscodeUnlock={() => setHiddenAdminOpen(true)}
+              onOpenScanner={() => setTab('scanner')}
             />
           </main>
         </div>
@@ -1259,8 +1530,7 @@ function TonightAppShell() {
     const navTabs: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
       { id: 'home', label: 'Home', icon: Home },
       { id: 'swipe', label: 'Swipe', icon: Layers },
-      { id: 'clubs', label: 'Clubs', icon: Compass },
-      { id: 'networks', label: 'Networks', icon: Globe },
+      { id: 'networks', label: 'Network', icon: Globe },
       { id: 'matches', label: 'Matches', icon: Ticket },
       { id: 'profile', label: 'Profile', icon: UserIcon },
     ];
@@ -1293,7 +1563,7 @@ function TonightAppShell() {
             <nav className="space-y-1.5">
               {navTabs.map((item) => {
                 const Icon = item.icon;
-                const active = tab === item.id;
+                const active = tab === item.id || (item.id === 'home' && tab === 'clubs');
                 return (
                   <button
                     key={item.id}
@@ -1323,6 +1593,21 @@ function TonightAppShell() {
                   </button>
                 );
               })}
+
+              {(isStaff || isAdmin) && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('scanner')}
+                  className={`w-full min-h-[44px] px-4 rounded-2xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer mt-2 ${
+                    tab === 'scanner'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Gate Scanner</span>
+                </button>
+              )}
 
               {(isAdmin || isPromoter) && (
                 <button
@@ -1436,6 +1721,7 @@ function TonightAppShell() {
                 users={users}
                 activeMatches={activeMatches}
                 recommendations={recommendations}
+                myBookings={combinedBookings}
                 onNavigate={handleNavigate}
                 onSelectClub={(club) => updateUserDestination(me.uid, club)}
               />
@@ -1462,6 +1748,7 @@ function TonightAppShell() {
                 events={publishedEvents}
                 settings={appSettings}
                 onSelectClub={(club) => updateUserDestination(me.uid, club)}
+                onBack={() => setTab('home')}
               />
             )}
 
@@ -1469,6 +1756,8 @@ function TonightAppShell() {
               <MatchesView
                 me={me}
                 clubs={clubs}
+                events={publishedEvents}
+                myBookings={combinedBookings}
                 usersById={usersById}
                 activeMatches={activeMatches}
                 archivedMatches={archivedMatches}
@@ -1491,6 +1780,12 @@ function TonightAppShell() {
                 joinRequests={joinRequests}
                 blockedUids={blockedUids}
                 isAdmin={isAdmin}
+                promoterRole={promoterRecord}
+                clubs={clubs}
+                events={publishedEvents}
+                crowdSubmissions={myCrowdSubmissions}
+                crowdBookings={combinedBookings}
+                bookingDisputes={myDisputes}
                 subTab={networksSubTab}
                 onSubTabChange={setNetworksSubTab}
                 selectedNetworkId={selectedNetworkId}
@@ -1520,6 +1815,12 @@ function TonightAppShell() {
                 crewMembers={crewMembers}
                 isAdmin={isAdmin}
                 isPromoter={isPromoter}
+                promoterRole={promoterRecord}
+                staffRole={myStaffRole}
+                myBookings={combinedBookings}
+                myEarnings={myEarnings}
+                staffFeedbacks={myStaffFeedbacks}
+                bookingDisputes={myDisputes}
                 settings={appSettings}
                 onNavigate={handleNavigate}
                 onOpenNetwork={(net) => {
@@ -1533,6 +1834,18 @@ function TonightAppShell() {
                   setSelectedCrewId(crew.id);
                 }}
                 onOpenUser={(u) => setViewedUserProfile(u)}
+              />
+            )}
+
+            {tab === 'scanner' && (isAdmin || isStaff) && (
+              <StaffScannerView
+                me={me}
+                staffRole={myStaffRole}
+                isAdmin={isAdmin}
+                clubs={isAdmin ? adminClubs : clubs}
+                events={isAdmin ? adminEvents : publishedEvents}
+                bookings={adminCrowdBookings}
+                onNavigate={handleNavigate}
               />
             )}
 
@@ -1563,8 +1876,17 @@ function TonightAppShell() {
                 follows={isAdmin ? adminFollows : follows}
                 joinRequests={isAdmin ? adminJoinRequests : joinRequests}
                 userBlocks={isAdmin ? adminUserBlocks : userBlocks}
+                staffRoles={adminStaffRoles}
+                crowdSubmissions={isAdmin ? adminCrowdSubmissions : myCrowdSubmissions}
+                crowdBookings={isAdmin ? adminCrowdBookings : combinedBookings}
+                bookingEarnings={isAdmin ? adminBookingEarnings : myEarnings}
+                bookingDisputes={isAdmin ? adminBookingDisputes : myDisputes}
+                staffFeedbacks={isAdmin ? adminStaffFeedbacks : myStaffFeedbacks}
+                assignmentHistory={adminAssignmentHistory}
+                businessAuditLogs={adminBusinessAuditLogs}
                 settings={appSettings}
                 onRequestPasscodeUnlock={() => setHiddenAdminOpen(true)}
+                onOpenScanner={() => setTab('scanner')}
               />
             )}
 
@@ -1590,10 +1912,10 @@ function TonightAppShell() {
 
         {/* Mobile Floating Glassmorphic Bottom Dock (compact <= 10% viewport height) */}
         <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 px-2 pb-safe pt-1 bg-gradient-to-t from-[#06050A] via-[#06050A]/90 to-transparent pointer-events-none">
-          <div className="max-w-md mx-auto h-16 rounded-3xl bg-[#120E1D]/90 backdrop-blur-xl border border-violet-500/25 grid grid-cols-6 items-center px-1 shadow-2xl pointer-events-auto">
+          <div className="max-w-md mx-auto h-16 rounded-3xl bg-[#120E1D]/90 backdrop-blur-xl border border-violet-500/25 grid grid-cols-5 items-center px-1 shadow-2xl pointer-events-auto">
             {navTabs.map((item) => {
               const Icon = item.icon;
-              const active = tab === item.id;
+              const active = tab === item.id || (item.id === 'home' && tab === 'clubs');
               return (
                 <button
                   key={item.id}

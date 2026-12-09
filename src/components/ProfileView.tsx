@@ -30,10 +30,13 @@ import {
 import {
   AppSettings,
   AppTab,
+  BookingDispute,
+  BookingEarning,
   Club,
   Crew,
   CrewMember,
   CrewMode,
+  CrowdBooking,
   DEFAULT_APP_SETTINGS,
   FollowRecord,
   GenderOption,
@@ -42,6 +45,9 @@ import {
   Network,
   NetworkMember,
   NightlifeStatus,
+  PromoterRole,
+  StaffFeedback,
+  StaffRole,
   UserPhoto,
   UserPrivate,
   UserProfile,
@@ -61,6 +67,7 @@ import {
 } from '../lib/nightlifeService';
 import { fetchUserFollowersAndFollowing } from '../lib/networkService';
 import { QrShareModal } from './QrShareModal';
+import { OpsEarningsPanel } from './OpsEarningsPanel';
 
 interface ProfileViewProps {
   authUser: User;
@@ -75,6 +82,12 @@ interface ProfileViewProps {
   crewMembers?: CrewMember[];
   isAdmin: boolean;
   isPromoter: boolean;
+  promoterRole?: PromoterRole | null;
+  staffRole?: StaffRole | null;
+  myBookings?: CrowdBooking[];
+  myEarnings?: BookingEarning[];
+  staffFeedbacks?: StaffFeedback[];
+  bookingDisputes?: BookingDispute[];
   settings: AppSettings | null;
   onNavigate: (tab: AppTab) => void;
   onOpenNetwork?: (network: Network) => void;
@@ -97,6 +110,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   crewMembers = [],
   isAdmin,
   isPromoter,
+  promoterRole = null,
+  staffRole = null,
+  myBookings = [],
+  myEarnings = [],
+  staffFeedbacks = [],
+  bookingDisputes = [],
   settings,
   onNavigate,
   onOpenNetwork,
@@ -107,7 +126,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const auraEnabled = settings?.features?.auraScoreEnabled ?? true;
   const referralsEnabled = settings?.features?.referralsEnabled ?? true;
 
-  const [section, setSection] = useState<'overview' | 'edit' | 'photos' | 'settings'>('overview');
+  const [section, setSection] = useState<'overview' | 'photos' | 'earnings' | 'edit' | 'settings'>('overview');
   const [heroPhotoIdx, setHeroPhotoIdx] = useState(0);
   const [copiedId, setCopiedId] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -345,12 +364,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <span>{isAdmin ? 'TONIGHT OS' : 'Promoter Desk'}</span>
             </button>
           )}
+          {(isAdmin || staffRole?.active) && (
+            <button
+              type="button"
+              onClick={() => onNavigate('scanner')}
+              className="min-h-[34px] px-3.5 rounded-xl bg-emerald-600/20 border border-emerald-400/40 text-xs font-semibold text-emerald-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Gate Scanner</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#100D18] border border-white/10 overflow-x-auto">
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'earnings', label: 'Ops & Earnings' },
               { id: 'photos', label: 'Photos' },
               { id: 'edit', label: 'Edit Profile' },
               { id: 'settings', label: 'Settings' },
@@ -1307,6 +1337,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {section === 'earnings' && (
+        <OpsEarningsPanel
+          me={me}
+          promoterRole={promoterRole}
+          staffRole={staffRole}
+          isAdmin={isAdmin}
+          bookings={myBookings}
+          earnings={myEarnings}
+          feedbacks={staffFeedbacks}
+          disputes={bookingDisputes}
+          onNavigate={onNavigate}
+        />
       )}
 
       {/* Followers / Following Modal */}

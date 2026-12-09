@@ -82,6 +82,25 @@ service cloud.firestore {
         get(/databases/$(database)/documents/promoters/$(request.auth.uid)).data.active == true;
     }
 
+    function isCoordinatorEligible() {
+      return isPromoter() &&
+        get(/databases/$(database)/documents/promoters/$(request.auth.uid)).data.get('isCoordinatorEligible', true) == true;
+    }
+
+    function isGateStaff() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/staff/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.active == true;
+    }
+
+    function isStaffAssignedToBooking(clubId, eventId) {
+      return isGateStaff() && (
+        get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.accessLevel == 'ops_manager' ||
+        clubId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.assignedClubIds ||
+        eventId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.assignedEventIds
+      );
+    }
+
     function isSafeImageString(val) {
       return val is string && val.size() <= 550000 && (
         val == '' ||
@@ -399,7 +418,8 @@ service cloud.firestore {
         data.type in [
           'match', 'destination', 'confirmation', 'expiry', 'promotion', 'guest_list', 'account',
           'follow', 'network_request', 'network_approved', 'network_declined',
-          'crew_request', 'crew_approved', 'crew_declined', 'network_invite'
+          'crew_request', 'crew_approved', 'crew_declined', 'network_invite',
+          'crowd_submission', 'assignment', 'booking_qr', 'payout', 'dispute', 'feedback'
         ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
@@ -680,6 +700,387 @@ service cloud.firestore {
         (data.announcements.size() == 0 || data.announcements[0] is string) &&
         data.features is map &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidCoordinatorDirectory(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'assignedClubIds', 'isCoordinatorEligible', 'coordinatorAvailable', 'active', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'tonightId', 'name', 'assignedClubIds', 'isCoordinatorEligible', 'coordinatorAvailable', 'active', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        (!('tonightId' in data) || (data.tonightId is string && data.tonightId.size() <= 24)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.assignedClubIds is list && data.assignedClubIds.size() <= 50 &&
+        data.isCoordinatorEligible is bool &&
+        data.coordinatorAvailable is bool &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffRole(data) {
+      return data.keys().hasAll([
+          'uid', 'tonightId', 'name', 'email', 'assignedClubIds', 'assignedEventIds',
+          'accessLevel', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'tonightId', 'name', 'email', 'assignedClubIds', 'assignedEventIds',
+          'accessLevel', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.tonightId is string && data.tonightId.size() <= 24 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.assignedClubIds is list && data.assignedClubIds.size() <= 50 &&
+        data.assignedEventIds is list && data.assignedEventIds.size() <= 100 &&
+        data.accessLevel in ['gate_staff', 'lead_scanner', 'ops_manager'] &&
+        data.active is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEventGuestLock(data) {
+      return data.keys().hasAll([
+          'id', 'eventId', 'clubId', 'guestKey', 'guestName', 'submissionId',
+          'bookingId', 'sourcePromoterUid', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'eventId', 'clubId', 'guestKey', 'guestName', 'submissionId',
+          'bookingId', 'sourcePromoterUid', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 3 && data.id.size() <= 260 &&
+        isValidId(data.eventId) &&
+        isValidId(data.clubId) &&
+        data.guestKey is string && data.guestKey.size() >= 1 && data.guestKey.size() <= 120 &&
+        data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+        isValidId(data.submissionId) &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        isValidId(data.sourcePromoterUid) &&
+        data.status in ['active', 'released'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCrowdSubmission(data) {
+      return data.keys().hasAll([
+          'id', 'supplyMode', 'joinType', 'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'networkId', 'crewId', 'clubId', 'clubName', 'eventId', 'eventTitle', 'eventDate',
+          'guestCount', 'coupleCount', 'guests', 'fundingSource',
+          'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'notes', 'status', 'reviewReason', 'reviewedByUid', 'bookingId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'supplyMode', 'joinType', 'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'networkId', 'crewId', 'clubId', 'clubName', 'eventId', 'eventTitle', 'eventDate',
+          'guestCount', 'coupleCount', 'guests', 'fundingSource',
+          'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'notes', 'status', 'reviewReason', 'reviewedByUid', 'bookingId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.supplyMode in ['i_have_crowd', 'plus_crowd'] &&
+        data.joinType in ['direct_join', 'request_to_join'] &&
+        isValidId(data.sourcePromoterUid) &&
+        data.sourceTonightId is string && data.sourceTonightId.size() <= 24 &&
+        data.sourceName is string && data.sourceName.size() <= 80 &&
+        data.networkId is string && data.networkId.size() <= 128 &&
+        data.crewId is string && data.crewId.size() <= 128 &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 100 &&
+        isValidId(data.eventId) &&
+        data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 120 &&
+        data.eventDate is string && data.eventDate.size() <= 40 &&
+        data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 50 &&
+        data.coupleCount is number && data.coupleCount >= 0 && data.coupleCount <= 25 &&
+        data.guests is list && data.guests.size() >= 1 && data.guests.size() <= 50 &&
+        data.fundingSource is string && data.fundingSource.size() <= 80 &&
+        data.lockedSourcingRatePerGuest is number && data.lockedSourcingRatePerGuest >= 0 &&
+        data.lockedCoordinationRatePerGuest is number && data.lockedCoordinationRatePerGuest >= 0 &&
+        data.lockedClubBillingRatePerGuest is number && data.lockedClubBillingRatePerGuest >= 0 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.status in ['pending_review', 'pending_ops', 'approved', 'rejected', 'cancelled'] &&
+        data.reviewReason is string && data.reviewReason.size() <= 300 &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCrowdBooking(data) {
+      return data.keys().hasAll([
+          'id', 'bookingCode', 'submissionId', 'supplyMode', 'joinType',
+          'clubId', 'clubName', 'eventId', 'eventTitle', 'eventDate',
+          'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'coordinatorUid', 'coordinatorTonightId', 'coordinatorName',
+          'handoverTargetUid', 'handoverTargetName',
+          'assignmentStatus', 'workflowStatus',
+          'rejectedCoordinatorUids', 'nonResponseCoordinatorUids', 'eligibleCandidateUids',
+          'operationsEscalated', 'assignmentExpiresAt',
+          'totalGuests', 'expectedCouples', 'checkedInCount', 'completedCouplesCount',
+          'coupleCompleted', 'noShowCount', 'clubRejectedCount', 'exitedCount', 'guests',
+          'fundingSource', 'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'qrToken', 'qrIssuedAt', 'qrLastVerifiedAt', 'qrLastVerifiedByUid',
+          'participantUids', 'feedbackSubmitted', 'disputeOpenCount', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingCode', 'submissionId', 'supplyMode', 'joinType',
+          'clubId', 'clubName', 'eventId', 'eventTitle', 'eventDate',
+          'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'coordinatorUid', 'coordinatorTonightId', 'coordinatorName',
+          'handoverTargetUid', 'handoverTargetName',
+          'assignmentStatus', 'workflowStatus',
+          'rejectedCoordinatorUids', 'nonResponseCoordinatorUids', 'eligibleCandidateUids',
+          'operationsEscalated', 'assignmentExpiresAt',
+          'totalGuests', 'expectedCouples', 'checkedInCount', 'completedCouplesCount',
+          'coupleCompleted', 'noShowCount', 'clubRejectedCount', 'exitedCount', 'guests',
+          'fundingSource', 'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'qrToken', 'qrIssuedAt', 'qrLastVerifiedAt', 'qrLastVerifiedByUid',
+          'participantUids', 'feedbackSubmitted', 'disputeOpenCount', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.bookingCode is string && data.bookingCode.matches('^BK-[A-Z0-9]{4,12}$') &&
+        isValidId(data.submissionId) &&
+        data.supplyMode in ['i_have_crowd', 'plus_crowd'] &&
+        data.joinType in ['direct_join', 'request_to_join'] &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 100 &&
+        isValidId(data.eventId) &&
+        data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 120 &&
+        data.eventDate is string && data.eventDate.size() <= 40 &&
+        isValidId(data.sourcePromoterUid) &&
+        data.sourceTonightId is string && data.sourceTonightId.size() <= 24 &&
+        data.sourceName is string && data.sourceName.size() <= 80 &&
+        data.coordinatorUid is string && data.coordinatorUid.size() <= 128 &&
+        data.coordinatorTonightId is string && data.coordinatorTonightId.size() <= 24 &&
+        data.coordinatorName is string && data.coordinatorName.size() <= 80 &&
+        data.handoverTargetUid is string && data.handoverTargetUid.size() <= 128 &&
+        data.handoverTargetName is string && data.handoverTargetName.size() <= 80 &&
+        data.assignmentStatus in ['unassigned', 'reserved_direct', 'offered', 'confirmed', 'rejected_rerouting', 'expired_rerouting', 'ops_escalated', 'handover_pending', 'unavailable_reopened', 'cancelled'] &&
+        data.workflowStatus in ['pending_review', 'pending_ops', 'approved_awaiting_assignment', 'assigned', 'confirmed', 'checked_in_partial', 'checked_in_complete', 'completed', 'cancelled', 'no_show', 'club_rejected', 'disputed', 'event_cancelled'] &&
+        data.rejectedCoordinatorUids is list && data.rejectedCoordinatorUids.size() <= 50 &&
+        data.nonResponseCoordinatorUids is list && data.nonResponseCoordinatorUids.size() <= 50 &&
+        data.eligibleCandidateUids is list && data.eligibleCandidateUids.size() <= 50 &&
+        data.operationsEscalated is bool &&
+        (data.assignmentExpiresAt == null || data.assignmentExpiresAt is timestamp) &&
+        data.totalGuests is number && data.totalGuests >= 1 && data.totalGuests <= 50 &&
+        data.expectedCouples is number && data.expectedCouples >= 0 && data.expectedCouples <= 25 &&
+        data.checkedInCount is number && data.checkedInCount >= 0 && data.checkedInCount <= 50 &&
+        data.completedCouplesCount is number && data.completedCouplesCount >= 0 && data.completedCouplesCount <= 25 &&
+        data.coupleCompleted is bool &&
+        data.noShowCount is number && data.noShowCount >= 0 && data.noShowCount <= 50 &&
+        data.clubRejectedCount is number && data.clubRejectedCount >= 0 && data.clubRejectedCount <= 50 &&
+        data.exitedCount is number && data.exitedCount >= 0 && data.exitedCount <= 50 &&
+        data.guests is list && data.guests.size() >= 1 && data.guests.size() <= 50 &&
+        data.fundingSource is string && data.fundingSource.size() <= 80 &&
+        data.lockedSourcingRatePerGuest is number && data.lockedSourcingRatePerGuest >= 0 &&
+        data.lockedCoordinationRatePerGuest is number && data.lockedCoordinationRatePerGuest >= 0 &&
+        data.lockedClubBillingRatePerGuest is number && data.lockedClubBillingRatePerGuest >= 0 &&
+        data.qrToken is string && data.qrToken.size() <= 600 &&
+        data.qrIssuedAt is number &&
+        (data.qrLastVerifiedAt == null || data.qrLastVerifiedAt is timestamp) &&
+        data.qrLastVerifiedByUid is string && data.qrLastVerifiedByUid.size() <= 128 &&
+        data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 60 &&
+        data.feedbackSubmitted is bool &&
+        data.disputeOpenCount is number && data.disputeOpenCount >= 0 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookingClaimLock(data) {
+      return data.keys().hasAll(['bookingId', 'claimedByUid', 'claimMode', 'claimStatus', 'claimedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['bookingId', 'claimedByUid', 'claimMode', 'claimStatus', 'claimedAt', 'updatedAt']) &&
+        isValidId(data.bookingId) &&
+        data.claimedByUid is string && data.claimedByUid.size() <= 128 &&
+        data.claimMode in ['direct_join', 'coordinator_accept', 'ops_assign', 'handover'] &&
+        data.claimStatus in ['active', 'released'] &&
+        data.claimedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignmentHistory(data) {
+      return data.keys().hasAll(['id', 'bookingId', 'bookingCode', 'eventId', 'clubId', 'action', 'fromUid', 'toUid', 'actorUid', 'reason', 'previousStatus', 'newStatus', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'bookingId', 'bookingCode', 'eventId', 'clubId', 'action', 'fromUid', 'toUid', 'actorUid', 'reason', 'previousStatus', 'newStatus', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.bookingId) &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        isValidId(data.eventId) &&
+        isValidId(data.clubId) &&
+        data.action in ['offered', 'reserved_direct', 'claimed', 'confirmed', 'rejected', 'expired_non_response', 'rerouted', 'ops_escalated', 'handover_requested', 'handover_completed', 'coordinator_unavailable', 'guest_cancelled', 'ops_assigned'] &&
+        data.fromUid is string && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() <= 128 &&
+        isValidId(data.actorUid) &&
+        data.reason is string && data.reason.size() <= 300 &&
+        data.previousStatus is string && data.previousStatus.size() <= 60 &&
+        data.newStatus is string && data.newStatus.size() <= 60 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBookingEarning(data) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'bookingCode', 'submissionId', 'eventId', 'eventTitle', 'clubId', 'clubName',
+          'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'coordinatorUid', 'coordinatorTonightId', 'coordinatorName',
+          'supplyMode', 'fundingSource',
+          'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'eligibleGuestCount', 'verifiedCheckedInCount', 'coupleCompleted',
+          'sourcingPayoutAmount', 'coordinationFeeAmount', 'tonightGrossSpread', 'adjustmentAmount',
+          'adjustmentReason', 'netTotalPayable', 'status', 'settlementReference',
+          'settlementConfirmedByUid', 'settlementConfirmedAt', 'participantUids', 'disputeId',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingId', 'bookingCode', 'submissionId', 'eventId', 'eventTitle', 'clubId', 'clubName',
+          'sourcePromoterUid', 'sourceTonightId', 'sourceName',
+          'coordinatorUid', 'coordinatorTonightId', 'coordinatorName',
+          'supplyMode', 'fundingSource',
+          'lockedSourcingRatePerGuest', 'lockedCoordinationRatePerGuest', 'lockedClubBillingRatePerGuest',
+          'eligibleGuestCount', 'verifiedCheckedInCount', 'coupleCompleted',
+          'sourcingPayoutAmount', 'coordinationFeeAmount', 'tonightGrossSpread', 'adjustmentAmount',
+          'adjustmentReason', 'netTotalPayable', 'status', 'settlementReference',
+          'settlementConfirmedByUid', 'settlementConfirmedAt', 'participantUids', 'disputeId',
+          'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.bookingId) &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        isValidId(data.submissionId) &&
+        isValidId(data.eventId) &&
+        data.eventTitle is string && data.eventTitle.size() <= 120 &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() <= 100 &&
+        isValidId(data.sourcePromoterUid) &&
+        data.sourceTonightId is string && data.sourceTonightId.size() <= 24 &&
+        data.sourceName is string && data.sourceName.size() <= 80 &&
+        data.coordinatorUid is string && data.coordinatorUid.size() <= 128 &&
+        data.coordinatorTonightId is string && data.coordinatorTonightId.size() <= 24 &&
+        data.coordinatorName is string && data.coordinatorName.size() <= 80 &&
+        data.supplyMode in ['i_have_crowd', 'plus_crowd'] &&
+        data.fundingSource is string && data.fundingSource.size() <= 80 &&
+        data.lockedSourcingRatePerGuest is number && data.lockedSourcingRatePerGuest >= 0 &&
+        data.lockedCoordinationRatePerGuest is number && data.lockedCoordinationRatePerGuest >= 0 &&
+        data.lockedClubBillingRatePerGuest is number && data.lockedClubBillingRatePerGuest >= 0 &&
+        data.eligibleGuestCount is number && data.eligibleGuestCount >= 0 &&
+        data.verifiedCheckedInCount is number && data.verifiedCheckedInCount >= 0 &&
+        data.coupleCompleted is bool &&
+        data.sourcingPayoutAmount is number && data.sourcingPayoutAmount >= 0 &&
+        data.coordinationFeeAmount is number && data.coordinationFeeAmount >= 0 &&
+        data.tonightGrossSpread is number &&
+        data.adjustmentAmount is number &&
+        data.adjustmentReason is string && data.adjustmentReason.size() <= 240 &&
+        data.netTotalPayable is number &&
+        !(data.sourcingPayoutAmount > 0 && data.coordinationFeeAmount > 0 && data.sourcePromoterUid == data.coordinatorUid) &&
+        data.status in ['Pending', 'Approved', 'Payable', 'Processing', 'Paid', 'On Hold', 'Disputed', 'Reversed'] &&
+        data.settlementReference is string && data.settlementReference.size() <= 120 &&
+        data.settlementConfirmedByUid is string && data.settlementConfirmedByUid.size() <= 128 &&
+        (data.settlementConfirmedAt == null || data.settlementConfirmedAt is timestamp) &&
+        (data.status != 'Paid' || (data.settlementConfirmedAt != null && data.settlementReference.size() > 0)) &&
+        data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 &&
+        data.disputeId is string && data.disputeId.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookingDispute(data) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'bookingCode', 'earningId', 'feedbackId', 'eventId', 'clubId', 'clubName',
+          'category', 'raisedByUid', 'raisedByRole', 'responsibleUid', 'responsiblePartyLabel',
+          'reason', 'status', 'resolutionSummary', 'resolvedByUid', 'history', 'participantUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingId', 'bookingCode', 'earningId', 'feedbackId', 'eventId', 'clubId', 'clubName',
+          'category', 'raisedByUid', 'raisedByRole', 'responsibleUid', 'responsiblePartyLabel',
+          'reason', 'status', 'resolutionSummary', 'resolvedByUid', 'history', 'participantUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        data.earningId is string && data.earningId.size() <= 128 &&
+        data.feedbackId is string && data.feedbackId.size() <= 128 &&
+        data.eventId is string && data.eventId.size() <= 128 &&
+        data.clubId is string && data.clubId.size() <= 128 &&
+        data.clubName is string && data.clubName.size() <= 100 &&
+        data.category in [
+          'guest_no_show_or_cancel', 'club_rejection_at_entry', 'partial_attendance',
+          'invalid_or_duplicate_qr', 'coordinator_failure_or_unavailable', 'event_or_club_cancelled',
+          'duplicate_crowd_claim', 'payment_dispute_or_delay', 'feedback_dispute'
+        ] &&
+        isValidId(data.raisedByUid) &&
+        data.raisedByRole is string && data.raisedByRole.size() <= 40 &&
+        data.responsibleUid is string && data.responsibleUid.size() <= 128 &&
+        data.responsiblePartyLabel is string && data.responsiblePartyLabel.size() <= 120 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 400 &&
+        data.status in ['open', 'investigating', 'awaiting_party', 'resolved_upheld', 'resolved_adjusted', 'dismissed'] &&
+        data.resolutionSummary is string && data.resolutionSummary.size() <= 400 &&
+        data.resolvedByUid is string && data.resolvedByUid.size() <= 128 &&
+        data.history is list && data.history.size() <= 50 &&
+        data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 20 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffFeedback(data) {
+      return data.keys().hasAll([
+          'id', 'bookingId', 'bookingCode', 'eventId', 'clubId', 'clubName',
+          'staffUid', 'staffName', 'targetPromoterUid', 'targetTonightId', 'targetName',
+          'rating', 'reason', 'disputed', 'disputeReason', 'adminReviewStatus',
+          'adminReviewNote', 'reviewedByUid', 'countsTowardGrade', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'bookingId', 'bookingCode', 'eventId', 'clubId', 'clubName',
+          'staffUid', 'staffName', 'targetPromoterUid', 'targetTonightId', 'targetName',
+          'rating', 'reason', 'disputed', 'disputeReason', 'adminReviewStatus',
+          'adminReviewNote', 'reviewedByUid', 'countsTowardGrade', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 3 && data.id.size() <= 160 &&
+        isValidId(data.bookingId) &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        isValidId(data.eventId) &&
+        isValidId(data.clubId) &&
+        data.clubName is string && data.clubName.size() <= 100 &&
+        isValidId(data.staffUid) &&
+        data.staffName is string && data.staffName.size() <= 80 &&
+        isValidId(data.targetPromoterUid) &&
+        data.targetTonightId is string && data.targetTonightId.size() <= 24 &&
+        data.targetName is string && data.targetName.size() <= 80 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.reason is string && data.reason.size() <= 300 &&
+        (data.rating > 3 || data.reason.size() >= 5) &&
+        data.disputed is bool &&
+        data.disputeReason is string && data.disputeReason.size() <= 300 &&
+        data.adminReviewStatus in ['none', 'under_review', 'upheld', 'overturned'] &&
+        data.adminReviewNote is string && data.adminReviewNote.size() <= 300 &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.countsTowardGrade is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'action', 'entityType', 'entityId', 'bookingId',
+          'actorUid', 'actorRole', 'reason', 'previousStatus', 'newStatus',
+          'metadataSummary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'action', 'entityType', 'entityId', 'bookingId',
+          'actorUid', 'actorRole', 'reason', 'previousStatus', 'newStatus',
+          'metadataSummary', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+        data.entityType in ['submission', 'booking', 'assignment', 'qr_checkin', 'earning', 'dispute', 'feedback', 'staff', 'rate'] &&
+        isValidId(data.entityId) &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        isValidId(data.actorUid) &&
+        data.actorRole is string && data.actorRole.size() <= 40 &&
+        data.reason is string && data.reason.size() <= 300 &&
+        data.previousStatus is string && data.previousStatus.size() <= 60 &&
+        data.newStatus is string && data.newStatus.size() <= 60 &&
+        data.metadataSummary is string && data.metadataSummary.size() <= 400 &&
+        data.createdAt is timestamp;
     }
 
     // -------------------------------------------------------------------------
@@ -1077,6 +1478,17 @@ service cloud.firestore {
                 (get(/databases/$(database)/documents/crews/$(incoming().relatedId)).data.ownerUid == request.auth.uid ||
                  request.auth.uid in get(/databases/$(database)/documents/crews/$(incoming().relatedId)).data.adminUids))
             )
+          ) || (
+            incoming().type in ['crowd_submission', 'assignment', 'booking_qr', 'payout', 'dispute', 'feedback'] &&
+            incoming().relatedId.size() > 0 &&
+            (
+              isGateStaff() ||
+              isPromoter() ||
+              exists(/databases/$(database)/documents/crowdBookings/$(incoming().relatedId)) ||
+              existsAfter(/databases/$(database)/documents/crowdBookings/$(incoming().relatedId)) ||
+              exists(/databases/$(database)/documents/crowdSubmissions/$(incoming().relatedId)) ||
+              existsAfter(/databases/$(database)/documents/crowdSubmissions/$(incoming().relatedId))
+            )
           )
         );
 
@@ -1146,7 +1558,43 @@ service cloud.firestore {
     match /promoters/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create, update, delete: if isValidId(uid) && hasAdminPermission('promoters');
+      allow create, delete: if isValidId(uid) && hasAdminPermission('promoters');
+      allow update: if isValidId(uid) && (
+        hasAdminPermission('promoters') || (
+          isOwner(uid) &&
+          isPromoter() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['coordinatorAvailable', 'updatedAt']) &&
+          incoming().coordinatorAvailable is bool &&
+          incoming().updatedAt == request.time
+        )
+      );
+    }
+
+    match /coordinatorDirectory/{uid} {
+      allow get, list: if isValidId(uid) && isSignedIn() && (
+        resource == null ||
+        resource.data.active == true ||
+        isOwner(uid) ||
+        isAdmin()
+      );
+      allow create, update: if isValidId(uid) && isSignedIn() &&
+        isValidCoordinatorDirectory(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time && (
+          hasAdminPermission('promoters') ||
+          (isOwner(uid) && isPromoter() && incoming().active == existing().active && incoming().isCoordinatorEligible == existing().isCoordinatorEligible)
+        );
+      allow delete: if isValidId(uid) && hasAdminPermission('promoters');
+    }
+
+    match /staff/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && (isSuperAdmin() || hasAdminPermission('security') || hasAdminPermission('guestlists')) &&
+        isValidStaffRole(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && (isSuperAdmin() || hasAdminPermission('security') || hasAdminPermission('guestlists'));
     }
 
     match /appSettings/{settingId} {
@@ -1559,6 +2007,386 @@ service cloud.firestore {
       allow delete: if isValidCompositeId(blockId) && isSignedIn() && (
         existing().blockerUid == request.auth.uid || hasAdminPermission('users')
       );
+    }
+
+    // -------------------------------------------------------------------------
+    // TONIGHT Business Operations System (Crowd -> Booking -> QR -> Payout -> Audit)
+    // -------------------------------------------------------------------------
+
+    match /eventGuestLocks/{lockId} {
+      allow get: if isValidCompositeId(lockId) && isSignedIn() && (
+        resource == null ||
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        isPromoter() ||
+        isGateStaff() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        isGateStaff() ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(lockId) && isSignedIn() &&
+        isValidEventGuestLock(incoming()) &&
+        incoming().id == lockId &&
+        lockId == (incoming().eventId + '_' + incoming().guestKey) &&
+        incoming().sourcePromoterUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidCompositeId(lockId) && isSignedIn() &&
+        isValidEventGuestLock(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().eventId == existing().eventId &&
+        incoming().guestKey == existing().guestKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          isStaffAssignedToBooking(existing().clubId, existing().eventId) || (
+            existing().sourcePromoterUid == request.auth.uid &&
+            incoming().sourcePromoterUid == existing().sourcePromoterUid
+          )
+        );
+
+      allow delete: if isValidCompositeId(lockId) && (hasAdminPermission('guestlists') || isAdmin());
+    }
+
+    match /crowdSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (
+        resource == null ||
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        isPromoter() ||
+        isGateStaff() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        isPromoter() ||
+        isGateStaff() ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(submissionId) && isSignedIn() &&
+        isValidCrowdSubmission(incoming()) &&
+        incoming().id == submissionId &&
+        incoming().sourcePromoterUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/clubs/$(incoming().clubId)) &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(submissionId) && isSignedIn() &&
+        isValidCrowdSubmission(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().sourcePromoterUid == existing().sourcePromoterUid &&
+        incoming().sourceTonightId == existing().sourceTonightId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          hasAdminPermission('guestlists') || (
+            existing().sourcePromoterUid == request.auth.uid &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewReason', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(submissionId) && (hasAdminPermission('guestlists') || isAdmin());
+    }
+
+    match /crowdBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (
+        resource == null ||
+        request.auth.uid in resource.data.participantUids ||
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        resource.data.coordinatorUid == request.auth.uid ||
+        resource.data.handoverTargetUid == request.auth.uid ||
+        isStaffAssignedToBooking(resource.data.clubId, resource.data.eventId) ||
+        isCoordinatorEligible() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantUids ||
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        resource.data.coordinatorUid == request.auth.uid ||
+        isStaffAssignedToBooking(resource.data.clubId, resource.data.eventId) ||
+        isCoordinatorEligible() ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(bookingId) && isSignedIn() &&
+        isValidCrowdBooking(incoming()) &&
+        incoming().id == bookingId &&
+        (incoming().sourcePromoterUid == request.auth.uid || isAdmin()) &&
+        exists(/databases/$(database)/documents/clubs/$(incoming().clubId)) &&
+        exists(/databases/$(database)/documents/events/$(incoming().eventId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(bookingId) && isSignedIn() &&
+        isValidCrowdBooking(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().bookingCode == existing().bookingCode &&
+        incoming().submissionId == existing().submissionId &&
+        incoming().sourcePromoterUid == existing().sourcePromoterUid &&
+        incoming().sourceTonightId == existing().sourceTonightId &&
+        incoming().clubId == existing().clubId &&
+        incoming().eventId == existing().eventId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          hasAdminPermission('guestlists') || (
+            // Gate staff scoped strictly to assigned club/event
+            isStaffAssignedToBooking(existing().clubId, existing().eventId) &&
+            incoming().lockedSourcingRatePerGuest == existing().lockedSourcingRatePerGuest &&
+            incoming().lockedCoordinationRatePerGuest == existing().lockedCoordinationRatePerGuest &&
+            incoming().lockedClubBillingRatePerGuest == existing().lockedClubBillingRatePerGuest &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workflowStatus', 'checkedInCount', 'completedCouplesCount', 'coupleCompleted',
+              'noShowCount', 'clubRejectedCount', 'exitedCount', 'guests',
+              'qrLastVerifiedAt', 'qrLastVerifiedByUid', 'feedbackSubmitted', 'disputeOpenCount', 'notes', 'updatedAt'
+            ])
+          ) || (
+            // Eligible coordinator claim, confirm, reject/reroute, handover, or unavailability update
+            isCoordinatorEligible() &&
+            incoming().lockedSourcingRatePerGuest == existing().lockedSourcingRatePerGuest &&
+            incoming().lockedCoordinationRatePerGuest == existing().lockedCoordinationRatePerGuest &&
+            incoming().lockedClubBillingRatePerGuest == existing().lockedClubBillingRatePerGuest &&
+            incoming().checkedInCount == existing().checkedInCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coordinatorUid', 'coordinatorTonightId', 'coordinatorName',
+              'handoverTargetUid', 'handoverTargetName', 'assignmentStatus', 'workflowStatus',
+              'rejectedCoordinatorUids', 'nonResponseCoordinatorUids', 'operationsEscalated',
+              'assignmentExpiresAt', 'participantUids', 'notes', 'updatedAt'
+            ]) && (
+              existing().coordinatorUid == request.auth.uid ||
+              existing().handoverTargetUid == request.auth.uid ||
+              existing().coordinatorUid == '' ||
+              existing().assignmentStatus in ['unassigned', 'offered', 'rejected_rerouting', 'expired_rerouting', 'unavailable_reopened']
+            )
+          ) || (
+            // Source contributor or participant cancelling pre-entry OR updating dispute counter
+            (request.auth.uid == existing().sourcePromoterUid || request.auth.uid in existing().participantUids) &&
+            incoming().lockedSourcingRatePerGuest == existing().lockedSourcingRatePerGuest &&
+            incoming().lockedCoordinationRatePerGuest == existing().lockedCoordinationRatePerGuest &&
+            incoming().lockedClubBillingRatePerGuest == existing().lockedClubBillingRatePerGuest &&
+            incoming().checkedInCount == existing().checkedInCount && (
+              (
+                existing().checkedInCount == 0 &&
+                incoming().workflowStatus == 'cancelled' &&
+                incoming().assignmentStatus == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['workflowStatus', 'assignmentStatus', 'guests', 'notes', 'updatedAt'])
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['disputeOpenCount', 'workflowStatus', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(bookingId) && (hasAdminPermission('guestlists') || isAdmin());
+    }
+
+    match /bookingClaims/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (
+        resource == null ||
+        resource.data.claimedByUid == request.auth.uid ||
+        isPromoter() ||
+        isAdmin()
+      );
+      allow list: if isAdmin() || isPromoter();
+
+      allow create: if isValidId(bookingId) && isSignedIn() &&
+        isValidBookingClaimLock(incoming()) &&
+        incoming().bookingId == bookingId &&
+        incoming().claimStatus == 'active' &&
+        incoming().claimedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().claimedByUid == request.auth.uid || isAdmin());
+
+      allow update: if isValidId(bookingId) && isSignedIn() &&
+        isValidBookingClaimLock(incoming()) &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().claimedAt == existing().claimedAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isCoordinatorEligible() && (
+              existing().claimStatus == 'released' ||
+              existing().claimedByUid == request.auth.uid
+            )
+          )
+        );
+
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /assignmentHistory/{historyId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.actorUid == request.auth.uid ||
+        resource.data.fromUid == request.auth.uid ||
+        resource.data.toUid == request.auth.uid ||
+        isPromoter() ||
+        isGateStaff() ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(historyId) && isSignedIn() &&
+        isValidAssignmentHistory(incoming()) &&
+        incoming().id == historyId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /bookingEarnings/{earningId} {
+      allow get, list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantUids ||
+        resource.data.sourcePromoterUid == request.auth.uid ||
+        resource.data.coordinatorUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(earningId) && isSignedIn() &&
+        isValidBookingEarning(incoming()) &&
+        incoming().id == earningId &&
+        (
+          isAdmin() ||
+          isStaffAssignedToBooking(incoming().clubId, incoming().eventId) ||
+          incoming().sourcePromoterUid == request.auth.uid
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(earningId) && isSignedIn() &&
+        isValidBookingEarning(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().submissionId == existing().submissionId &&
+        incoming().sourcePromoterUid == existing().sourcePromoterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          hasAdminPermission('guestlists') || (
+            // Gate staff may compute initial pending/approved amounts from verified attendance only
+            isStaffAssignedToBooking(existing().clubId, existing().eventId) &&
+            existing().status in ['Pending', 'Approved', 'On Hold'] &&
+            incoming().status in ['Pending', 'Approved', 'On Hold'] &&
+            incoming().lockedSourcingRatePerGuest == existing().lockedSourcingRatePerGuest &&
+            incoming().lockedCoordinationRatePerGuest == existing().lockedCoordinationRatePerGuest &&
+            incoming().lockedClubBillingRatePerGuest == existing().lockedClubBillingRatePerGuest &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'eligibleGuestCount', 'verifiedCheckedInCount', 'coupleCompleted',
+              'sourcingPayoutAmount', 'coordinationFeeAmount', 'tonightGrossSpread',
+              'netTotalPayable', 'status', 'notes', 'updatedAt'
+            ])
+          ) || (
+            // Payee may flag an unpaid/active earning as Disputed
+            request.auth.uid in existing().participantUids &&
+            existing().status != 'Paid' &&
+            existing().status != 'Reversed' &&
+            incoming().status == 'Disputed' &&
+            incoming().sourcingPayoutAmount == existing().sourcingPayoutAmount &&
+            incoming().coordinationFeeAmount == existing().coordinationFeeAmount &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'disputeId', 'notes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(earningId) && (hasAdminPermission('guestlists') || isAdmin());
+    }
+
+    match /bookingDisputes/{disputeId} {
+      allow get, list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantUids ||
+        resource.data.raisedByUid == request.auth.uid ||
+        resource.data.responsibleUid == request.auth.uid ||
+        isGateStaff() ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(disputeId) && isSignedIn() &&
+        isValidBookingDispute(incoming()) &&
+        incoming().id == disputeId &&
+        incoming().raisedByUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(disputeId) && isSignedIn() &&
+        isValidBookingDispute(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().raisedByUid == existing().raisedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid in existing().participantUids &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['history', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(disputeId) && isAdmin();
+    }
+
+    match /staffFeedback/{feedbackId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.targetPromoterUid == request.auth.uid ||
+        resource.data.staffUid == request.auth.uid ||
+        isGateStaff() ||
+        isPromoter() ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidStaffFeedback(incoming()) &&
+        incoming().id == feedbackId &&
+        feedbackId == ('fb_' + incoming().bookingId) &&
+        incoming().staffUid == request.auth.uid &&
+        (isStaffAssignedToBooking(incoming().clubId, incoming().eventId) || isAdmin()) &&
+        exists(/databases/$(database)/documents/crowdBookings/$(incoming().bookingId)) &&
+        get(/databases/$(database)/documents/crowdBookings/$(incoming().bookingId)).data.checkedInCount > 0 &&
+        incoming().disputed == false &&
+        incoming().adminReviewStatus == 'none' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidStaffFeedback(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().staffUid == existing().staffUid &&
+        incoming().targetPromoterUid == existing().targetPromoterUid &&
+        incoming().rating == existing().rating &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().targetPromoterUid == request.auth.uid &&
+            existing().disputed == false &&
+            incoming().disputed == true &&
+            incoming().adminReviewStatus == 'under_review' &&
+            incoming().countsTowardGrade == existing().countsTowardGrade &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'disputed', 'disputeReason', 'adminReviewStatus', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /businessAuditLogs/{logId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.actorUid == request.auth.uid
+      );
+
+      allow create: if isValidId(logId) && isSignedIn() &&
+        isValidBusinessAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
     }
   }
 }

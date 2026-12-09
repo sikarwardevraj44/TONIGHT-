@@ -42,12 +42,18 @@ import {
   AdminRole,
   AppFeatureFlags,
   AppSettings,
+  AssignmentHistoryRecord,
+  BookingDispute,
+  BookingEarning,
+  BusinessAuditLog,
   CLUB_BENEFIT_OPTIONS,
   Club,
   ClubEnergyStatus,
   ClubEvent,
   Crew,
   CrewMember,
+  CrowdBooking,
+  CrowdSubmission,
   DEFAULT_APP_SETTINGS,
   FollowRecord,
   GuestListRequest,
@@ -60,6 +66,8 @@ import {
   PromoterRole,
   ReferralRecord,
   SafetyReport,
+  StaffFeedback,
+  StaffRole,
   UserBlockRecord,
   UserPrivate,
   UserProfile,
@@ -98,6 +106,8 @@ import {
   deleteCrewCompletely,
   deleteNetworkCompletely,
 } from '../lib/networkService';
+import { syncCoordinatorDirectoryFromPromoter } from '../lib/businessService';
+import { AdminBusinessPanels, AdminBusinessSectionId } from './AdminBusinessPanels';
 
 interface AdminPortalViewProps {
   me: UserProfile;
@@ -125,12 +135,25 @@ interface AdminPortalViewProps {
   follows?: FollowRecord[];
   joinRequests?: JoinRequest[];
   userBlocks?: UserBlockRecord[];
+  staffRoles?: StaffRole[];
+  crowdSubmissions?: CrowdSubmission[];
+  crowdBookings?: CrowdBooking[];
+  bookingEarnings?: BookingEarning[];
+  bookingDisputes?: BookingDispute[];
+  staffFeedbacks?: StaffFeedback[];
+  assignmentHistory?: AssignmentHistoryRecord[];
+  businessAuditLogs?: BusinessAuditLog[];
   settings: AppSettings | null;
   onRequestPasscodeUnlock: () => void;
+  onOpenScanner?: () => void;
 }
 
 type AdminSection =
   | 'dashboard'
+  | 'crowd_ops'
+  | 'staff_scanner'
+  | 'settlements'
+  | 'disputes'
   | 'clubs'
   | 'events'
   | 'users'
@@ -139,7 +162,8 @@ type AdminSection =
   | 'guestlists'
   | 'promoters'
   | 'content'
-  | 'security';
+  | 'security'
+  | 'audit';
 
 export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   me,
@@ -167,8 +191,17 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   follows = [],
   joinRequests = [],
   userBlocks = [],
+  staffRoles = [],
+  crowdSubmissions = [],
+  crowdBookings = [],
+  bookingEarnings = [],
+  bookingDisputes = [],
+  staffFeedbacks = [],
+  assignmentHistory = [],
+  businessAuditLogs = [],
   settings,
   onRequestPasscodeUnlock,
+  onOpenScanner,
 }) => {
   const isPromoter = Boolean(promoterRecord && promoterRecord.active);
 
@@ -607,6 +640,10 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   const navItems: { id: AdminSection; label: string; allowed: boolean }[] = [
     { id: 'dashboard', label: 'Dashboard', allowed: isAdmin },
+    { id: 'crowd_ops', label: 'Crowd Ops', allowed: isAdmin },
+    { id: 'staff_scanner', label: 'Gate & Staff', allowed: isAdmin },
+    { id: 'settlements', label: 'Settlements', allowed: isAdmin },
+    { id: 'disputes', label: 'Disputes', allowed: isAdmin },
     { id: 'clubs', label: 'Clubs', allowed: hasPerm('clubs') },
     { id: 'events', label: 'Posters & Events', allowed: hasPerm('events') },
     { id: 'users', label: 'Users', allowed: hasPerm('users') },
@@ -616,6 +653,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     { id: 'promoters', label: 'Promoters', allowed: isPromoter || hasPerm('promoters') },
     { id: 'content', label: 'App & Content', allowed: hasPerm('content') },
     { id: 'security', label: 'Security', allowed: hasPerm('security') || isSuperAdmin },
+    { id: 'audit', label: 'Audit Trail', allowed: isAdmin },
   ];
 
   const handleChangePasscode = async (e: React.FormEvent) => {
@@ -2923,13 +2961,26 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   setErrorMsg('Promoter User UID, Name, and Referral Code are required.');
                   return;
                 }
+                const targetUser = users.find((x) => x.uid === promUid.trim());
                 await upsertPromoter({
                   uid: promUid.trim(),
+                  tonightId: targetUser?.tonightId || '',
                   name: promName.trim(),
                   email: promEmail.trim(),
                   whatsapp: promWhatsapp.trim(),
                   referralCode: promCode.trim().toUpperCase(),
                   assignedClubIds: promClubs,
+                  active: true,
+                  isCoordinatorEligible: true,
+                  coordinatorAvailable: true,
+                });
+                await syncCoordinatorDirectoryFromPromoter({
+                  uid: promUid.trim(),
+                  tonightId: targetUser?.tonightId || '',
+                  name: promName.trim(),
+                  assignedClubIds: promClubs,
+                  isCoordinatorEligible: true,
+                  coordinatorAvailable: true,
                   active: true,
                 });
                 audit('promoter_saved', 'promoter', promUid.trim(), promCode.trim().toUpperCase());
@@ -3686,6 +3737,39 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           </div>
         </div>
       )}
+      {(section === 'crowd_ops' ||
+        section === 'staff_scanner' ||
+        section === 'settlements' ||
+        section === 'disputes' ||
+        section === 'audit') &&
+        isAdmin && (
+          <AdminBusinessPanels
+            section={section as AdminBusinessSectionId}
+            me={me}
+            users={users}
+            usersPrivateById={usersPrivateById}
+            clubs={clubs}
+            events={events}
+            promoters={promoters}
+            staffRoles={staffRoles}
+            crowdSubmissions={crowdSubmissions}
+            crowdBookings={crowdBookings}
+            bookingEarnings={bookingEarnings}
+            bookingDisputes={bookingDisputes}
+            staffFeedbacks={staffFeedbacks}
+            assignmentHistory={assignmentHistory}
+            businessAuditLogs={businessAuditLogs}
+            onOpenScanner={onOpenScanner}
+            onStatus={(m) => {
+              setErrorMsg('');
+              setStatusMsg(m);
+            }}
+            onError={(m) => {
+              if (m) setStatusMsg('');
+              setErrorMsg(m);
+            }}
+          />
+        )}
     </div>
   );
 };

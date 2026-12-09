@@ -7,10 +7,11 @@ import {
   Flame,
   MapPin,
   Pin,
+  QrCode,
   Sparkles,
   Ticket,
 } from 'lucide-react';
-import { AppSettings, AppTab, Club, ClubEvent, DEFAULT_APP_SETTINGS, MatchRecord, UserProfile } from '../types';
+import { AppSettings, AppTab, Club, ClubEvent, CrowdBooking, DEFAULT_APP_SETTINGS, MatchRecord, UserProfile } from '../types';
 import { CLUB_DEFAULT_IMAGE, getSafeImageSrc, HERO_FALLBACK_IMAGE } from '../lib/imageUtils';
 import {
   formatPosterDateLabel,
@@ -20,6 +21,7 @@ import {
   sortPostersForFeed,
 } from '../lib/nightlifeService';
 import { PosterDetailModal } from './PosterDetailModal';
+import { BookingQRPassModal } from './BookingQRPassModal';
 
 interface HomeViewProps {
   me: UserProfile;
@@ -29,6 +31,7 @@ interface HomeViewProps {
   users: UserProfile[];
   activeMatches: MatchRecord[];
   recommendations: UserProfile[];
+  myBookings?: CrowdBooking[];
   onNavigate: (tab: AppTab) => void;
   onSelectClub: (club: Club) => Promise<void>;
 }
@@ -41,10 +44,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   users,
   activeMatches,
   recommendations,
+  myBookings = [],
   onNavigate,
   onSelectClub,
 }) => {
   const [selectedPoster, setSelectedPoster] = useState<ClubEvent | null>(null);
+  const [inspectBooking, setInspectBooking] = useState<CrowdBooking | null>(null);
   const activeClubs = clubs.filter((c) => c.isActive);
   const peakingClubs = activeClubs.filter((c) => c.isPeaking || c.isHotTonight);
   const featuredClubs = activeClubs.filter((c) => c.isFeatured || c.isTrending);
@@ -552,6 +557,55 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Live Booking & QR Pass Bar (Guest / Promoter / Coordinator) */}
+        {myBookings.length > 0 && (
+          <div className="rounded-3xl bg-[#100D18] border border-violet-500/25 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-mono-tabular uppercase tracking-wider text-violet-300">
+                  Live Booking & Gate Passes
+                </p>
+                <p className="text-sm font-display font-bold text-white">
+                  {myBookings.length} Active {myBookings.length === 1 ? 'Event Pass' : 'Event Passes'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('networks')}
+                className="text-xs font-semibold text-violet-300 hover:text-white cursor-pointer"
+              >
+                Open Crowd Hub →
+              </button>
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {myBookings.slice(0, 3).map((bk) => (
+                <div
+                  key={bk.id}
+                  className="rounded-2xl bg-[#07050C] border border-white/10 p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono-tabular text-violet-300 font-bold">
+                      {bk.bookingCode} · {bk.workflowStatus}
+                    </p>
+                    <p className="text-sm font-semibold text-white truncate">{bk.eventTitle}</p>
+                    <p className="text-[11px] text-zinc-400 truncate">
+                      {bk.clubName} · {bk.checkedInCount}/{bk.totalGuests} checked in
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectBooking(bk)}
+                    className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>QR</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
       {/* Full-Size Poster Detail & Choose Club Modal */}
       <PosterDetailModal
@@ -562,6 +616,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onClose={() => setSelectedPoster(null)}
         onChooseClub={onSelectClub}
       />
+
+      {inspectBooking && (
+        <BookingQRPassModal
+          booking={inspectBooking}
+          viewerUid={me.uid}
+          onClose={() => setInspectBooking(null)}
+        />
+      )}
     </div>
   );
 };

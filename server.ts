@@ -300,6 +300,142 @@ async function startServer() {
     }
   });
 
+  // -------------------------------------------------------------------------
+  // Event-Specific Booking QR Token Signing & Cryptographic Verification
+  // -------------------------------------------------------------------------
+  interface BookingQrTokenPayload {
+    bookingId: string;
+    bookingCode: string;
+    eventId: string;
+    clubId: string;
+    eventDate: string;
+    issuedByUid: string;
+    iat: number;
+    exp: number;
+  }
+
+  function signBookingQrToken(payload: BookingQrTokenPayload): string {
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', SESSION_SIGNING_SECRET)
+      .update(`TNQR1:${encoded}`)
+      .digest('base64url');
+    return `TNQR1.${encoded}.${sig}`;
+  }
+
+  function verifyBookingQrToken(rawToken: string): {
+    valid: boolean;
+    reason?: string;
+    payload?: BookingQrTokenPayload;
+  } {
+    const trimmed = rawToken.trim();
+    const parts = trimmed.split('.');
+    if (parts.length !== 3 || parts[0] !== 'TNQR1') {
+      return { valid: false, reason: 'Invalid QR token format.' };
+    }
+    const [, encoded, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_SIGNING_SECRET)
+      .update(`TNQR1:${encoded}`)
+      .digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { valid: false, reason: 'QR signature verification failed (tampered or invalid QR).' };
+    }
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(encoded, 'base64url').toString('utf-8')
+      ) as BookingQrTokenPayload;
+      if (!parsed.bookingId || !parsed.eventId || !parsed.clubId) {
+        return { valid: false, reason: 'QR payload missing event or booking binding.' };
+      }
+      if (!parsed.exp || parsed.exp <= Date.now()) {
+        return { valid: false, reason: 'Booking QR token has expired.' };
+      }
+      return { valid: true, payload: parsed };
+    } catch {
+      return { valid: false, reason: 'Corrupted QR payload.' };
+    }
+  }
+
+  app.post('/api/business/qr/issue', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required to issue booking QR.' });
+        return;
+      }
+      const bookingId = typeof req.body?.bookingId === 'string' ? req.body.bookingId.trim() : '';
+      const bookingCode = typeof req.body?.bookingCode === 'string' ? req.body.bookingCode.trim() : '';
+      const eventId = typeof req.body?.eventId === 'string' ? req.body.eventId.trim() : '';
+      const clubId = typeof req.body?.clubId === 'string' ? req.body.clubId.trim() : '';
+      const eventDate = typeof req.body?.eventDate === 'string' ? req.body.eventDate.trim() : '';
+      if (!bookingId || !bookingCode || !eventId || !clubId) {
+        res.status(400).json({ error: 'bookingId, bookingCode, eventId, and clubId are required.' });
+        return;
+      }
+      const iat = Date.now();
+      const exp = iat + 72 * 60 * 60 * 1000;
+      const qrToken = signBookingQrToken({
+        bookingId,
+        bookingCode,
+        eventId,
+        clubId,
+        eventDate,
+        issuedByUid: identity.uid,
+        iat,
+        exp,
+      });
+      res.json({ ok: true, qrToken, qrIssuedAt: iat, expiresAt: exp });
+    } catch (err) {
+      console.error('Error in POST /api/business/qr/issue:', err);
+      res.status(500).json({ error: 'Failed to mint secure event QR token.' });
+    }
+  });
+
+  app.post('/api/business/qr/verify', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ valid: false, error: reason || 'Authenticated gate session required.' });
+        return;
+      }
+      const qrToken = typeof req.body?.qrToken === 'string' ? req.body.qrToken.trim() : '';
+      const expectedEventId = typeof req.body?.expectedEventId === 'string' ? req.body.expectedEventId.trim() : '';
+      const expectedClubId = typeof req.body?.expectedClubId === 'string' ? req.body.expectedClubId.trim() : '';
+      if (!qrToken) {
+        res.status(400).json({ valid: false, error: 'Provide a booking QR token to verify.' });
+        return;
+      }
+      const verified = verifyBookingQrToken(qrToken);
+      if (!verified.valid || !verified.payload) {
+        res.status(400).json({ valid: false, error: verified.reason || 'Invalid QR token.' });
+        return;
+      }
+      if (expectedEventId && verified.payload.eventId !== expectedEventId) {
+        res.status(403).json({
+          valid: false,
+          error: `Wrong event pass: QR is for another event (${verified.payload.eventId}).`,
+          payload: verified.payload,
+        });
+        return;
+      }
+      if (expectedClubId && verified.payload.clubId !== expectedClubId) {
+        res.status(403).json({
+          valid: false,
+          error: `Wrong club pass: QR is bound to another venue (${verified.payload.clubId}).`,
+          payload: verified.payload,
+        });
+        return;
+      }
+      res.json({ ok: true, valid: true, verifiedByUid: identity.uid, payload: verified.payload });
+    } catch (err) {
+      console.error('Error in POST /api/business/qr/verify:', err);
+      res.status(500).json({ valid: false, error: 'Server failed to verify booking QR.' });
+    }
+  });
+
   app.get('/api/admin/status', (req: Request, res: Response) => {
     const clientKey = getClientKey(req);
     const lock = getLockoutState(clientKey);

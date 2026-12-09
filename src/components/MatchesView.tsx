@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Flag,
   MapPin,
+  QrCode,
   Ticket,
   X,
 } from 'lucide-react';
@@ -13,6 +14,8 @@ import {
   AppNotification,
   AppSettings,
   Club,
+  ClubEvent,
+  CrowdBooking,
   DEFAULT_APP_SETTINGS,
   GuestListRequest,
   MatchRecord,
@@ -27,10 +30,14 @@ import {
   selectMatchClub,
   submitSafetyReport,
 } from '../lib/nightlifeService';
+import { promoteMatchToCrowdBooking } from '../lib/businessService';
+import { BookingQRPassModal } from './BookingQRPassModal';
 
 interface MatchesViewProps {
   me: UserProfile;
   clubs: Club[];
+  events?: ClubEvent[];
+  myBookings?: CrowdBooking[];
   usersById: Record<string, UserProfile>;
   activeMatches: MatchRecord[];
   archivedMatches: MatchRecord[];
@@ -51,6 +58,8 @@ function formatCountdown(msRemaining: number): string {
 export const MatchesView: React.FC<MatchesViewProps> = ({
   me,
   clubs,
+  events = [],
+  myBookings = [],
   usersById,
   activeMatches,
   archivedMatches,
@@ -62,6 +71,9 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [updatingClub, setUpdatingClub] = useState(false);
+  const [creatingQrPass, setCreatingQrPass] = useState(false);
+  const [passMsg, setPassMsg] = useState('');
+  const [inspectPass, setInspectPass] = useState<CrowdBooking | null>(null);
   const [reportMatch, setReportMatch] = useState<MatchRecord | null>(null);
   const [reportReason, setReportReason] = useState('No-show or misleading plans');
   const [reportDone, setReportDone] = useState(false);
@@ -390,6 +402,57 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
                         <span>GET LISTED ON WHATSAPP</span>
                         <ExternalLink className="w-4 h-4" />
                       </a>
+                      {(() => {
+                        const existingQrBooking = myBookings.find(
+                          (b) =>
+                            b.notes.includes(selectedMatch.id) &&
+                            b.workflowStatus !== 'cancelled'
+                        );
+                        const matchingEvent = events.find(
+                          (ev) => ev.clubId === confirmedClub.id && ev.isPublished
+                        );
+                        return existingQrBooking ? (
+                          <button
+                            type="button"
+                            onClick={() => setInspectPass(existingQrBooking)}
+                            className="w-full min-h-[44px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <QrCode className="w-4 h-4" />
+                            <span>OPEN COUPLE GATE QR ({existingQrBooking.bookingCode})</span>
+                          </button>
+                        ) : matchingEvent ? (
+                          <button
+                            type="button"
+                            disabled={creatingQrPass}
+                            onClick={async () => {
+                              setCreatingQrPass(true);
+                              setPassMsg('');
+                              try {
+                                const created = await promoteMatchToCrowdBooking({
+                                  match: selectedMatch,
+                                  club: confirmedClub,
+                                  event: matchingEvent,
+                                  actorUid: me.uid,
+                                  actorTonightId: me.tonightId || '',
+                                  actorName: me.name,
+                                });
+                                setPassMsg(`Couple Gate QR Booking ${created.bookingCode} created! Open it anytime in Home or Crowd Hub.`);
+                              } catch (err) {
+                                setPassMsg(err instanceof Error ? err.message : 'Unable to generate couple QR pass.');
+                              } finally {
+                                setCreatingQrPass(false);
+                              }
+                            }}
+                            className="w-full min-h-[44px] rounded-xl bg-violet-600/25 hover:bg-violet-600/40 border border-violet-500/40 text-violet-100 font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                          >
+                            <QrCode className="w-4 h-4" />
+                            <span>{creatingQrPass ? 'Generating Couple QR...' : `Mint Tracked Gate QR (${matchingEvent.title})`}</span>
+                          </button>
+                        ) : null;
+                      })()}
+                      {passMsg && (
+                        <p className="text-[11px] text-violet-200 font-medium">{passMsg}</p>
+                      )}
                       <p className="text-[11px] text-zinc-400 leading-relaxed">
                         Note: Opening WhatsApp submits your request to {effectiveNumber}. Official listing confirmation is handled directly by the club or promoter.
                         {glReq && (
@@ -526,6 +589,14 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {inspectPass && (
+        <BookingQRPassModal
+          booking={inspectPass}
+          viewerUid={me.uid}
+          onClose={() => setInspectPass(null)}
+        />
       )}
     </div>
   );

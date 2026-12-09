@@ -22,3 +22,14 @@
 10. **Email Spoof Admin Escalation**: User with unverified admin email attempts club write -> `PERMISSION_DENIED` (`email_verified == true` required).
 11. **Oversized ID Poisoning**: Creating `/userPhotos/<200-char-junk>` -> `PERMISSION_DENIED` (`isValidId` <= 128 chars).
 12. **Terminal State Mutation**: Regular user updates a `'removed'` match back to `'active'` -> `PERMISSION_DENIED`.
+
+## 3. Business System Invariants & Adversarial Safeguards
+1. **No Duplicate Event Guests**: `/eventGuestLocks/{eventId}_{guestKey}` deterministically prevents submitting the same guest to the same event twice while active.
+2. **Immutable Original Attribution**: `sourcePromoterUid` and `sourceTonightId` on `crowdSubmissions`, `crowdBookings`, and `bookingEarnings` can NEVER be overwritten after creation (even on coordinator handover).
+3. **Atomic Single Claim**: `/bookingClaims/{bookingId}` enforces single-owner active claim; non-coordinator actors cannot steal an already claimed assignment.
+4. **3-Rejection Escalation & Separate Expiry**: `rejectedCoordinatorUids` tracks deliberate rejections (escalating to `ops_escalated` at 3 unique eligible coordinators) separately from `nonResponseCoordinatorUids`.
+5. **Club/Event-Scoped Gate Scanner**: Only verified active `/staff/{uid}` assigned to `resource.data.clubId` or `resource.data.eventId` (or Admins) may execute QR/guest check-in transitions.
+6. **Zero Double Payment & Rate Lock**: Locked per-guest rates are immutable once booked unless modified by an Admin with mandatory `businessAuditLogs`; `Paid` earnings require `settlementConfirmedAt` & `settlementReference`.
+7. **Single Entry-Gated Feedback**: `/staffFeedback/fb_{bookingId}` can be created only by authorized gate staff after `checkedInCount > 0`; negative ratings (`rating <= 3`) must include a non-empty `reason`.
+8. **Append-Only Business Audit Trail**: `/businessAuditLogs/{logId}` allows create by involved authorized actors/staff/admins and strictly forbids update/delete.
+

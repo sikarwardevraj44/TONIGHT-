@@ -217,7 +217,13 @@ export type NotificationType =
   | 'crew_request'
   | 'crew_approved'
   | 'crew_declined'
-  | 'network_invite';
+  | 'network_invite'
+  | 'crowd_submission'
+  | 'assignment'
+  | 'booking_qr'
+  | 'payout'
+  | 'dispute'
+  | 'feedback';
 
 export interface AppNotification {
   id: string;
@@ -415,12 +421,18 @@ export interface AdminLog {
 
 export interface PromoterRole {
   uid: string;
+  tonightId?: string;
   name: string;
   email: string;
   whatsapp: string;
   referralCode: string;
   assignedClubIds: string[];
   active: boolean;
+  isCoordinatorEligible?: boolean;
+  coordinatorAvailable?: boolean;
+  sourcingRatePerGuest?: number;
+  coordinationRatePerGuest?: number;
+  updatedAt?: Timestamp;
   createdAt: Timestamp;
 }
 
@@ -455,7 +467,7 @@ export interface AppSettings {
   updatedAt: Timestamp;
 }
 
-export type AppTab = 'home' | 'swipe' | 'clubs' | 'networks' | 'matches' | 'profile' | 'admin';
+export type AppTab = 'home' | 'swipe' | 'clubs' | 'networks' | 'matches' | 'profile' | 'scanner' | 'admin';
 
 export const MUSIC_GENRE_OPTIONS = [
   'Techno',
@@ -519,3 +531,378 @@ export const DEFAULT_APP_SETTINGS: Omit<AppSettings, 'updatedAt'> = {
     auraScoreEnabled: true,
   },
 };
+
+// ============================================================================
+// TONIGHT BUSINESS WORKFLOW & OPERATIONS SYSTEM TYPES
+// ============================================================================
+
+export type StaffAccessLevel = 'gate_staff' | 'lead_scanner' | 'ops_manager';
+
+export interface StaffRole {
+  uid: string;
+  tonightId: string;
+  name: string;
+  email: string;
+  assignedClubIds: string[];
+  assignedEventIds: string[];
+  accessLevel: StaffAccessLevel;
+  active: boolean;
+  createdByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type CrowdSupplyMode = 'i_have_crowd' | 'plus_crowd';
+export type JoinFlowType = 'direct_join' | 'request_to_join';
+export type CrowdSubmissionStatus =
+  | 'pending_review'
+  | 'pending_ops'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled';
+
+export interface BookingGuestInput {
+  guestKey: string;
+  fullName: string;
+  guestType: 'couple_primary' | 'couple_partner' | 'stag' | 'female' | 'vip';
+  gender: GenderOption;
+  userUid?: string;
+  tonightId?: string;
+}
+
+export interface BookingGuestEntry extends BookingGuestInput {
+  attendanceStatus: 'pending' | 'checked_in' | 'no_show' | 'club_rejected' | 'cancelled' | 'exited';
+  checkedInAt?: Timestamp | null;
+  checkedInByUid?: string;
+  exitedAt?: Timestamp | null;
+  exitedByUid?: string;
+  exitReason?: string;
+  rejectionReason?: string;
+}
+
+export interface EventGuestLock {
+  id: string; // `${eventId}_${guestKey}`
+  eventId: string;
+  clubId: string;
+  guestKey: string;
+  guestName: string;
+  submissionId: string;
+  bookingId: string;
+  sourcePromoterUid: string;
+  status: 'active' | 'released';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface CrowdSubmission {
+  id: string;
+  supplyMode: CrowdSupplyMode;
+  joinType: JoinFlowType;
+  sourcePromoterUid: string;
+  sourceTonightId: string;
+  sourceName: string;
+  networkId: string;
+  crewId: string;
+  clubId: string;
+  clubName: string;
+  eventId: string;
+  eventTitle: string;
+  eventDate: string;
+  guestCount: number;
+  coupleCount: number;
+  guests: BookingGuestInput[];
+  fundingSource: string;
+  lockedSourcingRatePerGuest: number;
+  lockedCoordinationRatePerGuest: number;
+  lockedClubBillingRatePerGuest: number;
+  notes: string;
+  status: CrowdSubmissionStatus;
+  reviewReason: string;
+  reviewedByUid: string;
+  bookingId: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type AssignmentStatus =
+  | 'unassigned'
+  | 'reserved_direct'
+  | 'offered'
+  | 'confirmed'
+  | 'rejected_rerouting'
+  | 'expired_rerouting'
+  | 'ops_escalated'
+  | 'handover_pending'
+  | 'unavailable_reopened'
+  | 'cancelled';
+
+export type BookingWorkflowStatus =
+  | 'pending_review'
+  | 'pending_ops'
+  | 'approved_awaiting_assignment'
+  | 'assigned'
+  | 'confirmed'
+  | 'checked_in_partial'
+  | 'checked_in_complete'
+  | 'completed'
+  | 'cancelled'
+  | 'no_show'
+  | 'club_rejected'
+  | 'disputed'
+  | 'event_cancelled';
+
+export interface CrowdBooking {
+  id: string;
+  bookingCode: string; // e.g. BK-XXXXXX
+  submissionId: string;
+  supplyMode: CrowdSupplyMode;
+  joinType: JoinFlowType;
+  clubId: string;
+  clubName: string;
+  eventId: string;
+  eventTitle: string;
+  eventDate: string;
+  // Permanent original crowd attribution (never overwritten by coordination handover)
+  sourcePromoterUid: string;
+  sourceTonightId: string;
+  sourceName: string;
+  // Current coordinator (if TONIGHT-assigned crowd or self-managed)
+  coordinatorUid: string;
+  coordinatorTonightId: string;
+  coordinatorName: string;
+  handoverTargetUid: string;
+  handoverTargetName: string;
+  assignmentStatus: AssignmentStatus;
+  workflowStatus: BookingWorkflowStatus;
+  // Loophole prevention: separate deliberate rejections from non-response expirations
+  rejectedCoordinatorUids: string[];
+  nonResponseCoordinatorUids: string[];
+  eligibleCandidateUids: string[];
+  operationsEscalated: boolean;
+  assignmentExpiresAt: Timestamp | null;
+  // Attendance & couple tracking
+  totalGuests: number;
+  expectedCouples: number;
+  checkedInCount: number;
+  completedCouplesCount: number;
+  coupleCompleted: boolean;
+  noShowCount: number;
+  clubRejectedCount: number;
+  exitedCount: number;
+  guests: BookingGuestEntry[];
+  // Locked financial snapshots
+  fundingSource: string;
+  lockedSourcingRatePerGuest: number;
+  lockedCoordinationRatePerGuest: number;
+  lockedClubBillingRatePerGuest: number;
+  // Secure server-signed event-specific QR token
+  qrToken: string;
+  qrIssuedAt: number;
+  qrLastVerifiedAt: Timestamp | null;
+  qrLastVerifiedByUid: string;
+  // Visibility & feedback linkage
+  participantUids: string[];
+  feedbackSubmitted: boolean;
+  disputeOpenCount: number;
+  notes: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface BookingClaimLock {
+  bookingId: string;
+  claimedByUid: string;
+  claimMode: 'direct_join' | 'coordinator_accept' | 'ops_assign' | 'handover';
+  claimStatus: 'active' | 'released';
+  claimedAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface AssignmentHistoryRecord {
+  id: string;
+  bookingId: string;
+  bookingCode: string;
+  eventId: string;
+  clubId: string;
+  action:
+    | 'offered'
+    | 'reserved_direct'
+    | 'claimed'
+    | 'confirmed'
+    | 'rejected'
+    | 'expired_non_response'
+    | 'rerouted'
+    | 'ops_escalated'
+    | 'handover_requested'
+    | 'handover_completed'
+    | 'coordinator_unavailable'
+    | 'guest_cancelled'
+    | 'ops_assigned';
+  fromUid: string;
+  toUid: string;
+  actorUid: string;
+  reason: string;
+  previousStatus: string;
+  newStatus: string;
+  createdAt: Timestamp;
+}
+
+export type EarningLifecycleStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Payable'
+  | 'Processing'
+  | 'Paid'
+  | 'On Hold'
+  | 'Disputed'
+  | 'Reversed';
+
+export interface BookingEarning {
+  id: string;
+  bookingId: string;
+  bookingCode: string;
+  submissionId: string;
+  eventId: string;
+  eventTitle: string;
+  clubId: string;
+  clubName: string;
+  // Separate attribution & beneficiaries — zero double pay
+  sourcePromoterUid: string;
+  sourceTonightId: string;
+  sourceName: string;
+  coordinatorUid: string;
+  coordinatorTonightId: string;
+  coordinatorName: string;
+  supplyMode: CrowdSupplyMode;
+  fundingSource: string;
+  // Snapshot rates (locked at booking creation)
+  lockedSourcingRatePerGuest: number;
+  lockedCoordinationRatePerGuest: number;
+  lockedClubBillingRatePerGuest: number;
+  // Verified eligible counts
+  eligibleGuestCount: number;
+  verifiedCheckedInCount: number;
+  coupleCompleted: boolean;
+  // Monetary breakdown (INR / currency units)
+  sourcingPayoutAmount: number;
+  coordinationFeeAmount: number;
+  tonightGrossSpread: number;
+  adjustmentAmount: number;
+  adjustmentReason: string;
+  netTotalPayable: number;
+  status: EarningLifecycleStatus;
+  settlementReference: string;
+  settlementConfirmedByUid: string;
+  settlementConfirmedAt: Timestamp | null;
+  participantUids: string[];
+  disputeId: string;
+  notes: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type DisputeCategory =
+  | 'guest_no_show_or_cancel'
+  | 'club_rejection_at_entry'
+  | 'partial_attendance'
+  | 'invalid_or_duplicate_qr'
+  | 'coordinator_failure_or_unavailable'
+  | 'event_or_club_cancelled'
+  | 'duplicate_crowd_claim'
+  | 'payment_dispute_or_delay'
+  | 'feedback_dispute';
+
+export type DisputeStatus =
+  | 'open'
+  | 'investigating'
+  | 'awaiting_party'
+  | 'resolved_upheld'
+  | 'resolved_adjusted'
+  | 'dismissed';
+
+export interface DisputeResolutionEntry {
+  actorUid: string;
+  actorRole: string;
+  action: string;
+  note: string;
+  status: DisputeStatus;
+  atIso: string;
+}
+
+export interface BookingDispute {
+  id: string;
+  bookingId: string;
+  bookingCode: string;
+  earningId: string;
+  feedbackId: string;
+  eventId: string;
+  clubId: string;
+  clubName: string;
+  category: DisputeCategory;
+  raisedByUid: string;
+  raisedByRole: string;
+  responsibleUid: string;
+  responsiblePartyLabel: string;
+  reason: string;
+  status: DisputeStatus;
+  resolutionSummary: string;
+  resolvedByUid: string;
+  history: DisputeResolutionEntry[];
+  participantUids: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface StaffFeedback {
+  id: string; // deterministic `fb_${bookingId}` prevents duplicates
+  bookingId: string;
+  bookingCode: string;
+  eventId: string;
+  clubId: string;
+  clubName: string;
+  staffUid: string;
+  staffName: string;
+  targetPromoterUid: string;
+  targetTonightId: string;
+  targetName: string;
+  rating: number; // 1-5
+  reason: string; // mandatory when rating <= 3
+  disputed: boolean;
+  disputeReason: string;
+  adminReviewStatus: 'none' | 'under_review' | 'upheld' | 'overturned';
+  adminReviewNote: string;
+  reviewedByUid: string;
+  countsTowardGrade: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface PerformanceSummary {
+  uid: string;
+  verifiedOpsCount: number;
+  verifiedGuestsCheckedIn: number;
+  completedCouplesCount: number;
+  noShowCount: number;
+  rejectedAssignmentsCount: number;
+  expiredAssignmentsCount: number;
+  averageStaffRating: number;
+  ratedOpsCount: number;
+  gradeLabel: string; // e.g. 'S', 'A', 'B', 'C', 'Provisional'
+  isProvisional: boolean;
+  minSampleRequired: number;
+}
+
+export interface BusinessAuditLog {
+  id: string;
+  action: string;
+  entityType: 'submission' | 'booking' | 'assignment' | 'qr_checkin' | 'earning' | 'dispute' | 'feedback' | 'staff' | 'rate';
+  entityId: string;
+  bookingId: string;
+  actorUid: string;
+  actorRole: string;
+  reason: string;
+  previousStatus: string;
+  newStatus: string;
+  metadataSummary: string;
+  createdAt: Timestamp;
+}

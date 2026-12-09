@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BookingDispute,
+  Club,
+  ClubEvent,
+  CrowdBooking,
+  CrowdSubmission,
   Crew,
   CrewMember,
   EntityVisibility,
@@ -21,6 +26,7 @@ import {
   JoinRequest,
   Network,
   NetworkMember,
+  PromoterRole,
   UserProfile,
 } from '../types';
 import { compressImageFile, getSafeImageSrc } from '../lib/imageUtils';
@@ -38,13 +44,16 @@ import {
 } from '../lib/networkService';
 import { CrewDetailView } from './CrewDetailView';
 import { NetworkDetailView } from './NetworkDetailView';
+import { CrowdHubPanel } from './CrowdHubPanel';
 
 export type NetworksSubTab =
   | 'discover'
   | 'my_networks'
   | 'following'
   | 'my_crews'
-  | 'requests';
+  | 'requests'
+  | 'crowd_hub'
+  | 'assignments';
 
 interface NetworksViewProps {
   me: UserProfile;
@@ -58,6 +67,12 @@ interface NetworksViewProps {
   joinRequests: JoinRequest[];
   blockedUids: Set<string>;
   isAdmin: boolean;
+  promoterRole?: PromoterRole | null;
+  clubs?: Club[];
+  events?: ClubEvent[];
+  crowdSubmissions?: CrowdSubmission[];
+  crowdBookings?: CrowdBooking[];
+  bookingDisputes?: BookingDispute[];
   subTab: NetworksSubTab;
   onSubTabChange: (tab: NetworksSubTab) => void;
   selectedNetworkId: string | null;
@@ -79,6 +94,11 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   joinRequests,
   blockedUids,
   isAdmin,
+  promoterRole = null,
+  clubs = [],
+  events = [],
+  crowdSubmissions = [],
+  crowdBookings = [],
   subTab,
   onSubTabChange,
   selectedNetworkId,
@@ -920,6 +940,18 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             id: 'requests',
             label: `Join Requests (${incomingRequests.length + myOutgoingRequests.filter((r) => r.status === 'pending').length})`,
           },
+          {
+            id: 'crowd_hub',
+            label: `Crowd Hub (${crowdBookings.length})`,
+          },
+          ...(promoterRole?.active || isAdmin
+            ? [
+                {
+                  id: 'assignments',
+                  label: `Assignments (${crowdBookings.filter((b) => b.supplyMode === 'plus_crowd').length})`,
+                },
+              ]
+            : []),
         ].map((item) => (
           <button
             key={item.id}
@@ -1230,6 +1262,19 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {(subTab === 'crowd_hub' || subTab === 'assignments') && (
+        <CrowdHubPanel
+          mode={subTab}
+          me={me}
+          promoterRole={promoterRole}
+          isAdmin={isAdmin}
+          clubs={clubs}
+          events={events}
+          submissions={crowdSubmissions}
+          bookings={crowdBookings}
+        />
       )}
 
       {/* Create Network Modal */}
