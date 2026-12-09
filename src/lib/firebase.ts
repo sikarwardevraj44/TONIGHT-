@@ -14,6 +14,45 @@ export const appleAuthProvider = new OAuthProvider('apple.com');
 appleAuthProvider.addScope('email');
 appleAuthProvider.addScope('name');
 
+export const FIRESTORE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+
+export function isQuotaExceededError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily')
+  );
+}
+
+let quotaExceededFlag = false;
+const quotaSubscribers = new Set<(exceeded: boolean) => void>();
+
+export function reportQuotaExceeded(): void {
+  if (quotaExceededFlag) return;
+  quotaExceededFlag = true;
+  quotaSubscribers.forEach((cb) => cb(true));
+}
+
+export function clearQuotaExceeded(): void {
+  quotaExceededFlag = false;
+  quotaSubscribers.forEach((cb) => cb(false));
+}
+
+export function subscribeQuotaStatus(cb: (exceeded: boolean) => void): () => void {
+  quotaSubscribers.add(cb);
+  cb(quotaExceededFlag);
+  return () => {
+    quotaSubscribers.delete(cb);
+  };
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -40,13 +79,12 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function buildErrorInfo(
   error: unknown,
   operationType: OperationType,
-  path: string | null,
-  silent = false
-): never {
-  const errInfo: FirestoreErrorInfo = {
+  path: string | null
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -63,7 +101,31 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+export function handleListenerError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  const errInfo = buildErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (isQuotaExceededError(error)) {
+    reportQuotaExceeded();
+  }
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  silent = false
+): never {
+  const errInfo = buildErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (isQuotaExceededError(error)) {
+    reportQuotaExceeded();
+  }
   if (!silent) {
     throw new Error(JSON.stringify(errInfo));
   }
@@ -75,6 +137,10 @@ export async function testConnection(): Promise<boolean> {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
+    if (isQuotaExceededError(error)) {
+      reportQuotaExceeded();
+      return false;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration — client is offline.');
       return false;

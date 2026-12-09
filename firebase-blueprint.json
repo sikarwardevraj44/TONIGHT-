@@ -378,6 +378,12 @@
         "followerCount": { "type": "number" },
         "crewCount": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "suspended"] },
+        "hostVerificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "verifiedForHosting": { "type": "boolean" },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "hostQualificationNote": { "type": "string", "maxLength": 300 },
+        "promoterUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

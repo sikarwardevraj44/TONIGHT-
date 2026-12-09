@@ -105,9 +105,11 @@ import {
   adminUpdateNetworkStatus,
   deleteCrewCompletely,
   deleteNetworkCompletely,
+  isNetworkVerifiedForHosting,
 } from '../lib/networkService';
 import { syncCoordinatorDirectoryFromPromoter } from '../lib/businessService';
 import { AdminBusinessPanels, AdminBusinessSectionId } from './AdminBusinessPanels';
+import { AdminNetworkPromotersPanel } from './AdminNetworkPromotersPanel';
 
 interface AdminPortalViewProps {
   me: UserProfile;
@@ -158,6 +160,7 @@ type AdminSection =
   | 'events'
   | 'users'
   | 'networks'
+  | 'network_promoters'
   | 'matches'
   | 'guestlists'
   | 'promoters'
@@ -285,6 +288,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [glFilter, setGlFilter] = useState<'ALL' | GuestListStatus>('ALL');
   const [netAdminSearch, setNetAdminSearch] = useState('');
   const [netAdminTab, setNetAdminTab] = useState<'networks' | 'crews' | 'requests' | 'follows' | 'blocks'>('networks');
+  const [inspectedNetworkId, setInspectedNetworkId] = useState<string | null>(null);
 
   // Content & Settings State synced when live settings change
   const [appName, setAppName] = useState(settings?.appName || DEFAULT_APP_SETTINGS.appName);
@@ -648,6 +652,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     { id: 'events', label: 'Posters & Events', allowed: hasPerm('events') },
     { id: 'users', label: 'Users', allowed: hasPerm('users') },
     { id: 'networks', label: 'Networks & IDs', allowed: hasPerm('users') },
+    {
+      id: 'network_promoters',
+      label: 'Network Promoters',
+      allowed: isAdmin && (hasPerm('promoters') || hasPerm('users')),
+    },
     { id: 'matches', label: 'Matches', allowed: hasPerm('matches') },
     { id: 'guestlists', label: 'Guest-Lists', allowed: isPromoter || hasPerm('guestlists') },
     { id: 'promoters', label: 'Promoters', allowed: isPromoter || hasPerm('promoters') },
@@ -2557,62 +2566,105 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 {filteredNetworks.length === 0 ? (
                   <p className="text-xs text-zinc-400">No networks found.</p>
                 ) : (
-                  filteredNetworks.map((net) => (
-                    <div
-                      key={net.id}
-                      className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono-tabular font-bold text-[#FACC15]">
-                            {net.netId}
-                          </span>
-                          <span className="text-sm font-display font-bold text-white truncate">
-                            {net.name}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                              net.status === 'active'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-rose-500/15 text-rose-300'
-                            }`}
-                          >
-                            {net.status}
-                          </span>
+                  filteredNetworks.map((net) => {
+                    const isVerifiedHostNet = isNetworkVerifiedForHosting(net);
+                    return (
+                      <div
+                        key={net.id}
+                        className="rounded-2xl bg-[#100D18] border border-white/10 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedNetworkId(net.id);
+                                setSection('network_promoters');
+                              }}
+                              className="font-mono-tabular font-bold text-[#FACC15] hover:underline cursor-pointer"
+                            >
+                              {net.netId}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedNetworkId(net.id);
+                                setSection('network_promoters');
+                              }}
+                              className="text-sm font-display font-bold text-white hover:text-[#FACC15] truncate cursor-pointer"
+                            >
+                              {net.name}
+                            </button>
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                net.status === 'active'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                              }`}
+                            >
+                              {net.status}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                isVerifiedHostNet
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : net.hostVerificationStatus === 'rejected'
+                                    ? 'bg-rose-500/15 text-rose-300'
+                                    : 'bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              {isVerifiedHostNet
+                                ? 'Verified Host'
+                                : net.hostVerificationStatus === 'rejected'
+                                  ? 'Not Qualified'
+                                  : 'Pending Host Check'}
+                            </span>
+                          </div>
+                          <p className="text-zinc-400">
+                            Owner: {net.ownerName} ({net.ownerTonightId || net.ownerUid.slice(0, 8)}) · {net.city} ·{' '}
+                            {net.visibility} · {net.memberCount} members · {net.followerCount} followers ·{' '}
+                            {crewMembers.filter((cm) => cm.networkId === net.id).length} crew memberships
+                          </p>
                         </div>
-                        <p className="text-zinc-400">
-                          Owner: {net.ownerName} ({net.ownerTonightId || net.ownerUid.slice(0, 8)}) · {net.city} ·{' '}
-                          {net.visibility} · {net.memberCount} members · {net.followerCount} followers ·{' '}
-                          {crewMembers.filter((cm) => cm.networkId === net.id).length} crew memberships
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInspectedNetworkId(net.id);
+                              setSection('network_promoters');
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 text-violet-100 font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Open ID</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextStatus = net.status === 'active' ? 'suspended' : 'active';
+                              await adminUpdateNetworkStatus(net.id, nextStatus);
+                              audit('network_status_changed', 'network', net.id, `${net.netId} -> ${nextStatus}`);
+                              setStatusMsg(`Network ${net.netId} marked ${nextStatus}.`);
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-amber-500/15 text-amber-300 font-semibold cursor-pointer"
+                          >
+                            {net.status === 'active' ? 'Suspend' : 'Restore'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteNetworkCompletely(net);
+                              audit('network_deleted', 'network', net.id, `${net.name} (${net.netId})`);
+                              setStatusMsg(`Deleted network ${net.name}.`);
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const nextStatus = net.status === 'active' ? 'suspended' : 'active';
-                            await adminUpdateNetworkStatus(net.id, nextStatus);
-                            audit('network_status_changed', 'network', net.id, `${net.netId} -> ${nextStatus}`);
-                            setStatusMsg(`Network ${net.netId} marked ${nextStatus}.`);
-                          }}
-                          className="min-h-[36px] px-3 rounded-lg bg-amber-500/15 text-amber-300 font-semibold cursor-pointer"
-                        >
-                          {net.status === 'active' ? 'Suspend' : 'Restore'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteNetworkCompletely(net);
-                            audit('network_deleted', 'network', net.id, `${net.name} (${net.netId})`);
-                            setStatusMsg(`Deleted network ${net.name}.`);
-                          }}
-                          className="min-h-[36px] px-3 rounded-lg bg-rose-500/15 text-rose-300 font-semibold cursor-pointer"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             )}
@@ -2739,6 +2791,25 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           </div>
         );
       })()}
+
+      {/* 4B. NETWORK PROMOTERS & HOST VERIFICATION */}
+      {section === 'network_promoters' && isAdmin && (hasPerm('promoters') || hasPerm('users')) && (
+        <AdminNetworkPromotersPanel
+          me={me}
+          users={users}
+          networks={networks}
+          crews={crews}
+          networkMembers={networkMembers}
+          crewMembers={crewMembers}
+          follows={follows}
+          joinRequests={joinRequests}
+          inspectedNetworkId={inspectedNetworkId}
+          onInspectNetworkId={setInspectedNetworkId}
+          onAudit={audit}
+          onStatus={setStatusMsg}
+          onError={setErrorMsg}
+        />
+      )}
 
       {/* 5. MATCH MANAGEMENT */}
       {section === 'matches' && hasPerm('matches') && (

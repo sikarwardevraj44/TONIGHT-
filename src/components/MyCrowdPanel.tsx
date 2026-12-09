@@ -19,6 +19,8 @@ import type {
   ClubEvent,
   CrowdBooking,
   FollowRecord,
+  Network,
+  NetworkMember,
   TemporaryChatThread,
   TemporaryCrowdGroup,
   UserProfile,
@@ -27,7 +29,11 @@ import {
   CoordinatorDirectoryEntry,
   fetchEligibleCoordinators,
 } from '../lib/businessService';
-import { resolveEntityByCode } from '../lib/networkService';
+import {
+  getEffectiveNetworkPromoterUids,
+  isNetworkVerifiedForHosting,
+  resolveEntityByCode,
+} from '../lib/networkService';
 import { getSafeImageSrc } from '../lib/imageUtils';
 import {
   canAssignPromoterToGroup,
@@ -57,6 +63,8 @@ interface MyCrowdPanelProps {
   events: ClubEvent[];
   bookings: CrowdBooking[];
   groups: TemporaryCrowdGroup[];
+  networks?: Network[];
+  networkMembers?: NetworkMember[];
   onOpenTempChat: (thread: TemporaryChatThread) => void;
 }
 
@@ -70,6 +78,8 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
   events,
   bookings,
   groups,
+  networks = [],
+  networkMembers = [],
   onOpenTempChat,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -95,8 +105,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!hostPickerGroupId) return;
     fetchEligibleCoordinators().then(setCoordinators).catch(() => {});
-  }, []);
+  }, [hostPickerGroupId]);
 
   const activeClubs = useMemo(() => clubs.filter((c) => c.isActive), [clubs]);
   const publishedEvents = useMemo(() => events.filter((e) => e.isPublished), [events]);
@@ -149,13 +160,67 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
     return out;
   }, [follows, me.uid, blockedUids, allUsersById, users]);
 
-  // Host options combining eligible coordinators + active club promoters + active promoter users
+  // Host options combining admin-verified permanent networks + verified coordinators + active club hosts
   const hostOptions = useMemo<HostOption[]>(() => {
     const map = new Map<string, HostOption>();
+
+    // 1. ONLY admin-verified permanent networks (unverified/rejected/suspended networks are strictly excluded)
+    networks.forEach((net) => {
+      if (!isNetworkVerifiedForHosting(net)) return;
+      const membersInNet = networkMembers.filter((m) => m.networkId === net.id);
+      const rawHostUids = getEffectiveNetworkPromoterUids(net, membersInNet).filter(
+        (uid) => Boolean(uid) && !blockedUids.has(uid)
+      );
+      // Prefer non-self hosts first; if the creator/current user is the only non-blocked host
+      // on a verified network, keep the network listed so verified networks always appear in Choose Your Host.
+      const externalHosts = rawHostUids.filter((uid) => uid !== me.uid);
+      const hostUidsToShow =
+        externalHosts.length > 0
+          ? externalHosts
+          : rawHostUids.length > 0
+            ? rawHostUids
+            : net.ownerUid && !blockedUids.has(net.ownerUid)
+              ? [net.ownerUid]
+              : [];
+
+      hostUidsToShow.forEach((hostUid) => {
+        const profile = allUsersById[hostUid];
+        const memRecord = membersInNet.find((m) => m.userUid === hostUid);
+        const hostName =
+          profile?.name ||
+          memRecord?.userName ||
+          (hostUid === net.ownerUid ? net.ownerName : 'Network Host');
+        const hostTonightId =
+          profile?.tonightId ||
+          memRecord?.userTonightId ||
+          (hostUid === net.ownerUid ? net.ownerTonightId : '');
+        const isSelfHost = hostUid === me.uid;
+        const key = `net_${net.id}_${hostUid}`;
+        map.set(key, {
+          optionKey: key,
+          uid: hostUid,
+          tonightId: hostTonightId || net.netId,
+          name: hostName,
+          photoUrl: net.avatarImage || profile?.primaryPhotoUrl || net.ownerPhotoUrl || '',
+          subtitle: isSelfHost
+            ? `Verified Network (Your Network) · ${net.netId} · ${net.city}`
+            : `Verified Network · ${net.name} (${net.netId}) · ${net.city}`,
+          networkId: net.id,
+          networkNetId: net.netId,
+          networkName: net.name,
+          isVerifiedNetwork: true,
+        });
+      });
+    });
+
+    // 2. Verified club coordinators
+    const coveredUids = new Set(Array.from(map.values()).map((v) => v.uid));
     coordinators.forEach((c) => {
-      if (!c.active || c.uid === me.uid) return;
+      if (!c.active || c.uid === me.uid || blockedUids.has(c.uid) || coveredUids.has(c.uid)) return;
       const profile = allUsersById[c.uid];
-      map.set(c.uid, {
+      coveredUids.add(c.uid);
+      map.set(`coord_${c.uid}`, {
+        optionKey: `coord_${c.uid}`,
         uid: c.uid,
         tonightId: c.tonightId || profile?.tonightId || '',
         name: c.name || profile?.name || 'Verified Host',
@@ -165,10 +230,21 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
           : 'Verified Coordinator',
       });
     });
+
+    // 3. Partner club hosts
     activeClubs.forEach((club) => {
-      if (!club.promoterUid || club.promoterUid === me.uid || map.has(club.promoterUid)) return;
+      if (
+        !club.promoterUid ||
+        club.promoterUid === me.uid ||
+        blockedUids.has(club.promoterUid) ||
+        coveredUids.has(club.promoterUid)
+      ) {
+        return;
+      }
       const profile = allUsersById[club.promoterUid];
-      map.set(club.promoterUid, {
+      coveredUids.add(club.promoterUid);
+      map.set(`club_${club.promoterUid}`, {
+        optionKey: `club_${club.promoterUid}`,
         uid: club.promoterUid,
         tonightId: club.promoterCode || profile?.tonightId || '',
         name: profile?.name || `${club.name} Host`,
@@ -176,8 +252,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
         subtitle: `Partner Host · ${club.name}`,
       });
     });
+
     return Array.from(map.values());
-  }, [coordinators, activeClubs, allUsersById, me.uid]);
+  }, [networks, networkMembers, coordinators, activeClubs, allUsersById, me.uid, blockedUids]);
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,7 +273,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
       setNewClubId('');
       setNewEventId('');
       setCreateOpen(false);
-      setStatusMsg(`24-hour MY CROWD "${created.title}" created. Invite members below.`);
+      setStatusMsg(
+        `24-hour MY CROWD "${created.title}" created. Invite members or tap CHOOSE YOUR HOST.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create MY CROWD group.');
     } finally {
@@ -657,16 +736,21 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
 
                     {hostOptions.length === 0 ? (
                       <p className="text-xs text-zinc-500">
-                        No verified club promoters or coordinators are currently active.
+                        No admin-verified permanent networks or club coordinators are currently active.
                       </p>
                     ) : (
                       <div className="grid sm:grid-cols-2 gap-2.5">
                         {hostOptions.map((opt) => {
                           const img = getSafeImageSrc(opt.photoUrl);
+                          const optKey = opt.optionKey || opt.uid;
                           return (
                             <div
-                              key={opt.uid}
-                              className="rounded-xl bg-[#100D18] border border-white/10 p-3 flex items-center justify-between gap-3"
+                              key={optKey}
+                              className={`rounded-xl p-3 flex items-center justify-between gap-3 border ${
+                                opt.isVerifiedNetwork
+                                  ? 'bg-[#120E1E] border-emerald-500/30'
+                                  : 'bg-[#100D18] border-white/10'
+                              }`}
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <div className="w-10 h-10 rounded-full overflow-hidden bg-violet-950 shrink-0 flex items-center justify-center">
@@ -679,9 +763,20 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
                                   )}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="text-xs font-bold text-white truncate">{opt.name}</p>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <p className="text-xs font-bold text-white truncate">
+                                      {opt.networkName ? opt.networkName : opt.name}
+                                    </p>
+                                    {opt.isVerifiedNetwork && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase shrink-0">
+                                        Verified
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10px] font-mono-tabular text-amber-300 truncate">
-                                    {opt.tonightId || 'HOST'}
+                                    {opt.networkNetId
+                                      ? `${opt.networkNetId} · Host: ${opt.name}`
+                                      : opt.tonightId || 'HOST'}
                                   </p>
                                   <p className="text-[10px] text-zinc-400 truncate">{opt.subtitle}</p>
                                 </div>
@@ -689,9 +784,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
 
                               <button
                                 type="button"
-                                disabled={busyKey === `pick_${group.id}_${opt.uid}`}
+                                disabled={busyKey === `pick_${group.id}_${optKey}`}
                                 onClick={async () => {
-                                  setBusyKey(`pick_${group.id}_${opt.uid}`);
+                                  setBusyKey(`pick_${group.id}_${optKey}`);
                                   setErrorMsg('');
                                   try {
                                     const linkedBooking =
@@ -709,7 +804,9 @@ export const MyCrowdPanel: React.FC<MyCrowdPanelProps> = ({
                                       linkedBooking
                                     );
                                     setHostPickerGroupId(null);
-                                    setStatusMsg(`Chosen ${opt.name} as host. Opening chat...`);
+                                    setStatusMsg(
+                                      `Chosen ${opt.networkName || opt.name} as host. Opening chat...`
+                                    );
                                     onOpenTempChat(thread);
                                   } catch (err) {
                                     setErrorMsg(

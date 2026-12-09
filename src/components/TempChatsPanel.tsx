@@ -108,8 +108,9 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!quickConnectOpen || coordinators.length > 0) return;
     fetchEligibleCoordinators().then(setCoordinators).catch(() => {});
-  }, []);
+  }, [quickConnectOpen, coordinators.length]);
 
   const activeChats = useMemo(
     () => filterActiveTemporaryChats(chats, me.uid, blockedUids, nowMs),
@@ -130,9 +131,13 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
     }
   }, [activeChatId, activeThread, onSelectChatId, onExpiredTrigger]);
 
+  const canListenMessages = Boolean(
+    activeThread && activeThread.status === 'accepted' && !isTemporaryExpired(activeThread, nowMs)
+  );
+
   // Attach live subcollection message listener ONLY while thread is accepted and strictly unexpired
   useEffect(() => {
-    if (!activeThread || activeThread.status !== 'accepted' || isTemporaryExpired(activeThread, nowMs)) {
+    if (!activeThread || !canListenMessages) {
       setMessages([]);
       return;
     }
@@ -153,7 +158,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
       }
     );
     return () => unsub();
-  }, [activeThread?.id, activeThread?.status, nowMs]);
+  }, [activeThread?.id, canListenMessages]);
 
   // Exact TONIGHT ID search lookup (allows searching users outside followers/following)
   useEffect(() => {

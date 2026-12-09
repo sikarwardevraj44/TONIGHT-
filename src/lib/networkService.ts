@@ -21,6 +21,7 @@ import {
   FollowRecord,
   JoinRequest,
   Network,
+  NetworkHostVerificationStatus,
   NetworkMember,
   UniqueEntityType,
   UniqueIdRecord,
@@ -244,6 +245,12 @@ export async function createNetwork(
       followerCount: 0,
       crewCount: 0,
       status: 'active' as const,
+      hostVerificationStatus: 'pending' as const,
+      verifiedForHosting: false,
+      verifiedByUid: '',
+      verifiedAt: null,
+      hostQualificationNote: '',
+      promoterUids: [owner.uid],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1010,6 +1017,277 @@ export async function adminUpdateNetworkStatus(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `networks/${networkId}`);
+  }
+}
+
+export function isNetworkVerifiedForHosting(network: Network): boolean {
+  return (
+    network.status === 'active' &&
+    (network.verifiedForHosting === true || network.hostVerificationStatus === 'verified')
+  );
+}
+
+export function getEffectiveNetworkPromoterUids(
+  network: Network,
+  members: NetworkMember[] = []
+): string[] {
+  if (Array.isArray(network.promoterUids)) {
+    return Array.from(new Set(network.promoterUids.filter(Boolean)));
+  }
+  const adminUids = members
+    .filter(
+      (m) =>
+        m.networkId === network.id &&
+        m.status === 'approved' &&
+        (m.role === 'owner' || m.role === 'admin')
+    )
+    .map((m) => m.userUid);
+  return Array.from(new Set([network.ownerUid, ...adminUids].filter(Boolean)));
+}
+
+export async function adminVerifyPermanentNetwork(
+  adminUid: string,
+  network: Network,
+  verificationStatus: NetworkHostVerificationStatus,
+  note = ''
+): Promise<void> {
+  try {
+    const basePromoters = Array.isArray(network.promoterUids)
+      ? network.promoterUids
+      : [network.ownerUid].filter(Boolean);
+    await updateDoc(doc(db, 'networks', network.id), {
+      hostVerificationStatus: verificationStatus,
+      verifiedForHosting: verificationStatus === 'verified',
+      verifiedByUid: adminUid,
+      verifiedAt: serverTimestamp(),
+      hostQualificationNote: note.trim().slice(0, 300),
+      promoterUids: basePromoters,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `networks/${network.id}`);
+  }
+}
+
+export interface AdminNetworkInspectionBundle {
+  members: NetworkMember[];
+  crews: Crew[];
+  crewMembers: CrewMember[];
+  followers: FollowRecord[];
+  joinRequests: JoinRequest[];
+}
+
+export async function fetchNetworkDetailsForAdmin(
+  networkId: string
+): Promise<AdminNetworkInspectionBundle> {
+  try {
+    const [membersSnap, crewsSnap, crewMembersSnap, followersSnap, reqsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'networkMembers'), where('networkId', '==', networkId), limit(150))),
+      getDocs(query(collection(db, 'crews'), where('networkId', '==', networkId), limit(60))),
+      getDocs(query(collection(db, 'crewMembers'), where('networkId', '==', networkId), limit(150))),
+      getDocs(
+        query(
+          collection(db, 'follows'),
+          where('targetType', '==', 'network'),
+          where('targetId', '==', networkId),
+          limit(100)
+        )
+      ),
+      getDocs(query(collection(db, 'joinRequests'), where('networkId', '==', networkId), limit(100))),
+    ]);
+    return {
+      members: membersSnap.docs.map((d) => d.data() as NetworkMember),
+      crews: crewsSnap.docs.map((d) => d.data() as Crew),
+      crewMembers: crewMembersSnap.docs.map((d) => d.data() as CrewMember),
+      followers: followersSnap.docs.map((d) => d.data() as FollowRecord),
+      joinRequests: reqsSnap.docs.map((d) => d.data() as JoinRequest),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `networks/${networkId}/inspect`);
+  }
+}
+
+export async function adminAddOrPromoteNetworkHost(
+  network: Network,
+  user: UserProfile,
+  makePrimaryOwner = false
+): Promise<void> {
+  const memberDocId = `${network.id}_${user.uid}`;
+  try {
+    const [existingMemSnap, currentOwnerMemSnap] = await Promise.all([
+      getDoc(doc(db, 'networkMembers', memberDocId)),
+      makePrimaryOwner && network.ownerUid !== user.uid
+        ? getDoc(doc(db, 'networkMembers', `${network.id}_${network.ownerUid}`))
+        : Promise.resolve(null),
+    ]);
+
+    const currentPromoters = Array.isArray(network.promoterUids)
+      ? network.promoterUids
+      : [network.ownerUid].filter(Boolean);
+    const nextPromoters = Array.from(new Set([...currentPromoters, user.uid])).slice(0, 30);
+    const userThumb = await toCompactThumb(user.primaryPhotoUrl);
+    const batch = writeBatch(db);
+    let addedMember = 0;
+
+    if (existingMemSnap.exists()) {
+      batch.update(existingMemSnap.ref, {
+        role: makePrimaryOwner || network.ownerUid === user.uid ? 'owner' : 'admin',
+        userName: user.name,
+        userTonightId: user.tonightId || '',
+        userPhotoUrl: userThumb,
+      });
+    } else {
+      addedMember = 1;
+      batch.set(doc(db, 'networkMembers', memberDocId), {
+        id: memberDocId,
+        networkId: network.id,
+        networkNetId: network.netId,
+        networkVisibility: network.visibility,
+        ownerUid: makePrimaryOwner ? user.uid : network.ownerUid,
+        userUid: user.uid,
+        userTonightId: user.tonightId || '',
+        userName: user.name,
+        userPhotoUrl: userThumb,
+        role: makePrimaryOwner ? 'owner' : 'admin',
+        status: 'approved',
+        joinedAt: serverTimestamp(),
+      });
+    }
+
+    if (makePrimaryOwner && currentOwnerMemSnap && currentOwnerMemSnap.exists()) {
+      batch.update(currentOwnerMemSnap.ref, {
+        role: 'admin',
+        ownerUid: user.uid,
+      });
+    }
+
+    batch.update(doc(db, 'networks', network.id), {
+      promoterUids: nextPromoters,
+      memberCount: Math.max(1, (network.memberCount || 0) + addedMember),
+      ...(makePrimaryOwner
+        ? {
+            ownerUid: user.uid,
+            ownerName: user.name,
+            ownerTonightId: user.tonightId || '',
+            ownerPhotoUrl: userThumb,
+          }
+        : {}),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `networks/${network.id}`);
+  }
+}
+
+export async function adminRemoveOrDemoteNetworkMember(
+  network: Network,
+  targetUid: string,
+  mode: 'demote_host' | 'remove_member'
+): Promise<void> {
+  try {
+    const currentPromoters = Array.isArray(network.promoterUids)
+      ? network.promoterUids
+      : [network.ownerUid].filter(Boolean);
+    const nextPromoters = currentPromoters.filter((uid) => uid !== targetUid);
+
+    if (mode === 'demote_host') {
+      const memRef = doc(db, 'networkMembers', `${network.id}_${targetUid}`);
+      const memSnap = await getDoc(memRef);
+      const batch = writeBatch(db);
+      if (memSnap.exists() && targetUid !== network.ownerUid) {
+        batch.update(memRef, { role: 'member' });
+      }
+      batch.update(doc(db, 'networks', network.id), {
+        promoterUids: nextPromoters,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return;
+    }
+
+    // mode === 'remove_member': remove any member OR host cleanly (including primary host!)
+    const [membersSnap, crewsSnap, crewMembersSnap] = await Promise.all([
+      getDocs(query(collection(db, 'networkMembers'), where('networkId', '==', network.id), limit(150))),
+      getDocs(query(collection(db, 'crews'), where('networkId', '==', network.id), limit(60))),
+      getDocs(query(collection(db, 'crewMembers'), where('networkId', '==', network.id), limit(150))),
+    ]);
+
+    const allMembers = membersSnap.docs.map((d) => d.data() as NetworkMember);
+    const remainingMembers = allMembers.filter((m) => m.userUid !== targetUid);
+    const targetCrewMembers = crewMembersSnap.docs.filter(
+      (d) => (d.data() as CrewMember).userUid === targetUid
+    );
+
+    const batch = writeBatch(db);
+    const targetNetMemDoc = membersSnap.docs.find(
+      (d) => (d.data() as NetworkMember).userUid === targetUid
+    );
+    if (targetNetMemDoc) {
+      batch.delete(targetNetMemDoc.ref);
+    }
+
+    const removedCrewCounts = new Map<string, number>();
+    targetCrewMembers.forEach((d) => {
+      const cm = d.data() as CrewMember;
+      removedCrewCounts.set(cm.crewId, (removedCrewCounts.get(cm.crewId) || 0) + 1);
+      batch.delete(d.ref);
+    });
+
+    crewsSnap.docs.forEach((crewDoc) => {
+      const crew = crewDoc.data() as Crew;
+      const dec = removedCrewCounts.get(crew.id) || 0;
+      const hasAdmin = crew.adminUids.includes(targetUid);
+      if (dec > 0 || hasAdmin) {
+        batch.update(crewDoc.ref, {
+          memberCount: Math.max(0, (crew.memberCount || 0) - dec),
+          adminUids: crew.adminUids.filter((u) => u !== targetUid),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    const isRemovingOwner = targetUid === network.ownerUid;
+    if (isRemovingOwner) {
+      const replacementUid = nextPromoters[0] || remainingMembers[0]?.userUid || '';
+      const replacementMem = remainingMembers.find((m) => m.userUid === replacementUid) || null;
+      if (replacementUid && replacementMem) {
+        batch.update(doc(db, 'networkMembers', replacementMem.id), {
+          role: 'owner',
+          ownerUid: replacementUid,
+        });
+        batch.update(doc(db, 'networks', network.id), {
+          ownerUid: replacementUid,
+          ownerName: replacementMem.userName || 'Host',
+          ownerTonightId: replacementMem.userTonightId || '',
+          ownerPhotoUrl: replacementMem.userPhotoUrl || '',
+          promoterUids: nextPromoters.length > 0 ? nextPromoters : [replacementUid],
+          memberCount: remainingMembers.length,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        // Sole member/host removed: revoke hosting verification & suspend cleanly
+        batch.update(doc(db, 'networks', network.id), {
+          promoterUids: [],
+          memberCount: remainingMembers.length,
+          verifiedForHosting: false,
+          hostVerificationStatus: 'rejected',
+          status: 'suspended',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else {
+      batch.update(doc(db, 'networks', network.id), {
+        promoterUids: nextPromoters,
+        memberCount: remainingMembers.length,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `networks/${network.id}/members/${targetUid}`);
   }
 }
 

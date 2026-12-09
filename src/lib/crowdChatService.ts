@@ -483,11 +483,16 @@ export async function openOrCreateCrowdGroupChat(
 }
 
 export interface HostOption {
+  optionKey?: string;
   uid: string;
   tonightId: string;
   name: string;
   photoUrl?: string;
   subtitle?: string;
+  networkId?: string;
+  networkNetId?: string;
+  networkName?: string;
+  isVerifiedNetwork?: boolean;
 }
 
 export async function chooseHostForCrowdGroup(
@@ -535,12 +540,22 @@ export async function chooseHostForCrowdGroup(
 
   const assignmentStatus = linkedBooking
     ? `${linkedBooking.assignmentStatus.replace(/_/g, ' ')} · ${linkedBooking.workflowStatus.replace(/_/g, ' ')}`
-    : 'Host Selected · Active 24h';
+    : promoter.networkName
+      ? `Verified Network (${promoter.networkNetId || 'NET'}) · Active 24h`
+      : 'Host Selected · Active 24h';
+
+  const displayPromoterName = promoter.networkName
+    ? `${promoter.name} · ${promoter.networkName}`.slice(0, 80)
+    : promoter.name.slice(0, 80);
+
+  const displayTitle = promoter.networkName
+    ? `${promoter.networkName} (${promoter.networkNetId || 'NET'}) · ${group.title}`.slice(0, 100)
+    : `${promoter.name} · ${group.title}`.slice(0, 100);
 
   const chatPayload = {
     id: chatId,
     kind: 'promoter' as TemporaryChatKind,
-    title: `${promoter.name} · ${group.title}`.slice(0, 100),
+    title: displayTitle,
     initiatedByUid: host.uid,
     recipientUid: promoter.uid,
     participantUids,
@@ -555,8 +570,8 @@ export async function chooseHostForCrowdGroup(
     selectedEventId: group.eventId,
     selectedEventTitle: group.eventTitle,
     promoterUid: promoter.uid,
-    promoterTonightId: promoter.tonightId || '',
-    promoterName: promoter.name,
+    promoterTonightId: promoter.tonightId || promoter.networkNetId || '',
+    promoterName: displayPromoterName,
     bookingId: linkedBooking?.id || group.bookingId || '',
     bookingCode: linkedBooking?.bookingCode || group.bookingCode || '',
     assignmentStatus,
@@ -577,8 +592,8 @@ export async function chooseHostForCrowdGroup(
     const batch = writeBatch(db);
     batch.update(doc(db, 'temporaryGroups', group.id), {
       selectedPromoterUid: promoter.uid,
-      selectedPromoterTonightId: promoter.tonightId || '',
-      selectedPromoterName: promoter.name,
+      selectedPromoterTonightId: promoter.tonightId || promoter.networkNetId || '',
+      selectedPromoterName: displayPromoterName,
       promoterChatId: chatId,
       bookingId: linkedBooking?.id || group.bookingId || '',
       bookingCode: linkedBooking?.bookingCode || group.bookingCode || '',
@@ -597,7 +612,7 @@ export async function chooseHostForCrowdGroup(
         userId: promoter.uid,
         type: 'temp_chat_accepted',
         title: `Chosen as Host · ${group.title}`,
-        body: `${host.name} selected you as host for ${group.acceptedCount} confirmed guest(s)${group.clubName ? ` at ${group.clubName}` : ''}.`,
+        body: `${host.name} selected ${promoter.networkName ? `${promoter.networkName} (${promoter.name})` : 'you'} as host for ${group.acceptedCount} confirmed guest(s)${group.clubName ? ` at ${group.clubName}` : ''}.`,
         relatedId: chatId,
         read: false,
         createdAt: serverTimestamp(),

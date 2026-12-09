@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   UserCheck,
   UserPlus,
@@ -44,6 +45,7 @@ import {
   createNetwork,
   declineJoinRequest,
   followEntity,
+  isNetworkVerifiedForHosting,
   rankGlobalSearchResults,
   requestToJoinEntity,
   resolveEntityByCode,
@@ -100,6 +102,9 @@ interface NetworksViewProps {
   onSelectNetwork: (network: Network | null) => void;
   onSelectCrew: (crew: Crew | null) => void;
   onOpenUser: (user: UserProfile) => void;
+  searchModalOpen?: boolean;
+  onOpenSearchModal?: () => void;
+  onCloseSearchModal?: () => void;
 }
 
 export const NetworksView: React.FC<NetworksViewProps> = ({
@@ -132,9 +137,13 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   onSelectNetwork,
   onSelectCrew,
   onOpenUser,
+  searchModalOpen = false,
+  onOpenSearchModal,
+  onCloseSearchModal,
 }) => {
   const [globalQuery, setGlobalQuery] = useState('');
   const [cityFilter, setCityFilter] = useState('ALL');
+  const [internalSearchOpen, setInternalSearchOpen] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [netName, setNetName] = useState('');
   const [netCity, setNetCity] = useState(me.city || 'New Delhi');
@@ -387,6 +396,367 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
       .sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
   }, [visibleNetworks, cityFilter, globalQuery]);
 
+  const mainEntry: NetworkMainEntry =
+    subTab === 'my_crowd' ? 'my_crowd' : subTab === 'chats' ? 'chats' : 'create_network';
+
+  const activeTempGroups = useMemo(
+    () => filterActiveTemporaryGroups(temporaryGroups, blockedUids, Date.now()),
+    [temporaryGroups, blockedUids]
+  );
+
+  const activeTempChats = useMemo(
+    () => filterActiveTemporaryChats(temporaryChats, me.uid, blockedUids, Date.now()),
+    [temporaryChats, me.uid, blockedUids]
+  );
+
+  const pendingCrowdInvitesCount = useMemo(
+    () =>
+      activeTempGroups.filter((g) =>
+        g.members.some((m) => m.uid === me.uid && m.status === 'pending')
+      ).length,
+    [activeTempGroups, me.uid]
+  );
+
+  const pendingChatRequestsCount = useMemo(
+    () =>
+      activeTempChats.filter(
+        (c) => c.status === 'pending' && c.recipientUid === me.uid
+      ).length,
+    [activeTempChats, me.uid]
+  );
+
+  const isSearchOpen = Boolean(searchModalOpen || internalSearchOpen);
+  const handleOpenSearch = () => {
+    if (onOpenSearchModal) onOpenSearchModal();
+    else setInternalSearchOpen(true);
+  };
+  const handleCloseSearch = () => {
+    setInternalSearchOpen(false);
+    onCloseSearchModal?.();
+  };
+
+  const renderGlobalSearchModal = () => {
+    if (!isSearchOpen) return null;
+    const suggestedProfiles = mergedUsers
+      .filter((u) => u.uid !== me.uid && u.accountStatus === 'active' && !blockedUids.has(u.uid))
+      .slice(0, 12);
+
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 pt-12 sm:pt-16"
+        onClick={handleCloseSearch}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-2xl w-full max-h-[84vh] overflow-y-auto rounded-3xl bg-[#100D18] border border-violet-500/35 p-5 space-y-4 shadow-2xl"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#FACC15]">
+                TONIGHT Directory Search
+              </p>
+              <h3 className="text-lg font-display font-bold text-white">
+                Search Profiles, Networks &amp; Crews
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={handleCloseSearch}
+              className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center justify-center cursor-pointer"
+              aria-label="Close directory search"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                autoFocus
+                value={globalQuery}
+                onChange={(e) => setGlobalQuery(e.target.value)}
+                placeholder="Search profiles by name, @username, TON-XXXXXX, NET-XXXXXX, or CREW-XXXXXX..."
+                className="w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#07050C] border border-white/10 text-sm text-white focus:outline-none focus:border-violet-400"
+              />
+              {globalQuery && (
+                <button
+                  type="button"
+                  onClick={() => setGlobalQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              className="min-h-[44px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-xs font-semibold text-white"
+            >
+              <option value="ALL">All Cities</option>
+              {cityOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {globalQuery.trim().length === 0 ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400 px-1">
+                <span>Active Profiles ({suggestedProfiles.length})</span>
+                <span>Type a name, @username, or TON / NET / CREW ID</span>
+              </div>
+              {suggestedProfiles.length === 0 ? (
+                <div className="rounded-2xl bg-[#07050C] border border-white/10 p-5 text-center space-y-1">
+                  <p className="text-xs font-semibold text-zinc-200">
+                    Type a name, @username, or exact TON / NET / CREW ID
+                  </p>
+                  <p className="text-[11px] text-zinc-500">
+                    Works across profiles, permanent promoter networks, and nightlife crews.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
+                  {suggestedProfiles.map((u) => {
+                    const img = getSafeImageSrc(u.primaryPhotoUrl);
+                    const isFollowingUser = follows.some(
+                      (f) => f.followerUid === me.uid && f.targetType === 'user' && f.targetId === u.uid
+                    );
+                    return (
+                      <div
+                        key={`suggest_${u.uid}`}
+                        className="rounded-xl p-3 border bg-[#07050C] border-white/10 flex items-center justify-between gap-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleCloseSearch();
+                            onOpenUser(u);
+                          }}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="w-11 h-11 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                            {img ? (
+                              <img src={img} alt={u.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center font-bold text-sm text-violet-300">
+                                {u.name.slice(0, 1).toUpperCase()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{u.name}</p>
+                            <p className="text-[11px] font-mono-tabular text-amber-300 truncate">
+                              {u.tonightId || 'TONIGHT'} {u.username ? `· @${u.username}` : ''}
+                            </p>
+                            <p className="text-[10px] text-zinc-400 truncate">
+                              {u.city} · {u.nightlifeVibe}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyId === `modal_follow_${u.uid}`}
+                            onClick={async () => {
+                              setBusyId(`modal_follow_${u.uid}`);
+                              setErrorMsg('');
+                              try {
+                                if (isFollowingUser) {
+                                  await unfollowEntity(me, { type: 'user', user: u });
+                                } else {
+                                  await followEntity(me, { type: 'user', user: u });
+                                }
+                              } catch (err) {
+                                setErrorMsg(
+                                  err instanceof Error ? err.message : 'Unable to update follow status.'
+                                );
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              isFollowingUser
+                                ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white'
+                                : 'bg-[#FACC15] hover:bg-[#EAB308] text-black'
+                            }`}
+                          >
+                            {isFollowingUser ? (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Following</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3.5 h-3.5" />
+                                <span>Follow</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleCloseSearch();
+                              onOpenUser(u);
+                            }}
+                            className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                          >
+                            Open
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : searchHits.length === 0 ? (
+            <div className="rounded-2xl bg-[#07050C] border border-white/10 p-5 text-center">
+              <p className="text-xs text-zinc-400">
+                No people, networks, or crews matched &ldquo;{globalQuery}&rdquo;.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+              <p className="text-[11px] text-zinc-400 px-1">
+                Matches ({searchHits.length}) — Exact IDs ranked first
+              </p>
+              {searchHits.slice(0, 24).map((hit) => {
+                const img = getSafeImageSrc(hit.imageUrl);
+                const hitUser = hit.kind === 'user' ? hit.user : undefined;
+                const isSelfHit = Boolean(hitUser && hitUser.uid === me.uid);
+                const isFollowingHitUser = Boolean(
+                  hitUser &&
+                    follows.some(
+                      (f) =>
+                        f.followerUid === me.uid &&
+                        f.targetType === 'user' &&
+                        f.targetId === hitUser.uid
+                    )
+                );
+                const openHit = () => {
+                  handleCloseSearch();
+                  if (hit.kind === 'user' && hit.user) {
+                    onOpenUser(hit.user);
+                  } else if (hit.kind === 'network' && hit.network) {
+                    onSelectCrew(null);
+                    onSelectNetwork(hit.network);
+                  } else if (hit.kind === 'crew' && hit.crew) {
+                    onSelectCrew(hit.crew);
+                  }
+                };
+                return (
+                  <div
+                    key={`modal_${hit.kind}_${hit.id}`}
+                    className={`rounded-xl p-3 border flex items-center justify-between gap-2.5 ${
+                      hit.exactIdMatch
+                        ? 'bg-violet-950/40 border-[#FACC15]/50'
+                        : 'bg-[#07050C] border-white/10'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={openHit}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <div className="w-11 h-11 rounded-full overflow-hidden bg-violet-950 shrink-0">
+                        {img ? (
+                          <img src={img} alt={hit.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center font-bold text-sm text-violet-300">
+                            {hit.name.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-xs font-bold text-white truncate">{hit.name}</p>
+                          {hit.exactIdMatch && (
+                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#FACC15] text-black shrink-0">
+                              Exact ID
+                            </span>
+                          )}
+                          {hit.kind === 'network' &&
+                            hit.network &&
+                            isNetworkVerifiedForHosting(hit.network) && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                                Verified Host
+                              </span>
+                            )}
+                        </div>
+                        <p className="text-[11px] font-mono-tabular text-amber-300 truncate">
+                          {hit.code} · {hit.kind.toUpperCase()}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 truncate">{hit.subtitle}</p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {hitUser && !isSelfHit && (
+                        <button
+                          type="button"
+                          disabled={busyId === `modal_follow_${hitUser.uid}`}
+                          onClick={async () => {
+                            setBusyId(`modal_follow_${hitUser.uid}`);
+                            setErrorMsg('');
+                            try {
+                              if (isFollowingHitUser) {
+                                await unfollowEntity(me, { type: 'user', user: hitUser });
+                              } else {
+                                await followEntity(me, { type: 'user', user: hitUser });
+                              }
+                            } catch (err) {
+                              setErrorMsg(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Unable to update follow status.'
+                              );
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                            isFollowingHitUser
+                              ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white'
+                              : 'bg-[#FACC15] hover:bg-[#EAB308] text-black'
+                          }`}
+                        >
+                          {isFollowingHitUser ? (
+                            <>
+                              <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Following</span>
+                            </>
+                          ) : (
+                            <>
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>Follow</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={openHit}
+                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        Open
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   // If a Crew is opened -> render CrewDetailView
   const activeCrew = selectedCrewId
     ? mergedCrews.find((c) => c.id === selectedCrewId) || null
@@ -394,24 +764,27 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   if (activeCrew) {
     const parentNet = mergedNetworks.find((n) => n.id === activeCrew.networkId) || null;
     return (
-      <CrewDetailView
-        me={me}
-        crew={activeCrew}
-        parentNetwork={parentNet}
-        allUsersById={allUsersById}
-        networkMembers={networkMembers}
-        crewMembers={crewMembers}
-        follows={follows}
-        joinRequests={joinRequests}
-        blockedUids={blockedUids}
-        isAdmin={isAdmin}
-        onBack={() => onSelectCrew(null)}
-        onOpenNetwork={(net) => {
-          onSelectCrew(null);
-          onSelectNetwork(net);
-        }}
-        onOpenUser={onOpenUser}
-      />
+      <>
+        <CrewDetailView
+          me={me}
+          crew={activeCrew}
+          parentNetwork={parentNet}
+          allUsersById={allUsersById}
+          networkMembers={networkMembers}
+          crewMembers={crewMembers}
+          follows={follows}
+          joinRequests={joinRequests}
+          blockedUids={blockedUids}
+          isAdmin={isAdmin}
+          onBack={() => onSelectCrew(null)}
+          onOpenNetwork={(net) => {
+            onSelectCrew(null);
+            onSelectNetwork(net);
+          }}
+          onOpenUser={onOpenUser}
+        />
+        {renderGlobalSearchModal()}
+      </>
     );
   }
 
@@ -421,21 +794,24 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
     : null;
   if (activeNetwork) {
     return (
-      <NetworkDetailView
-        me={me}
-        network={activeNetwork}
-        allUsersById={allUsersById}
-        crews={crews}
-        networkMembers={networkMembers}
-        crewMembers={crewMembers}
-        follows={follows}
-        joinRequests={joinRequests}
-        blockedUids={blockedUids}
-        isAdmin={isAdmin}
-        onBack={() => onSelectNetwork(null)}
-        onOpenUser={onOpenUser}
-        onOpenCrew={(crew) => onSelectCrew(crew)}
-      />
+      <>
+        <NetworkDetailView
+          me={me}
+          network={activeNetwork}
+          allUsersById={allUsersById}
+          crews={crews}
+          networkMembers={networkMembers}
+          crewMembers={crewMembers}
+          follows={follows}
+          joinRequests={joinRequests}
+          blockedUids={blockedUids}
+          isAdmin={isAdmin}
+          onBack={() => onSelectNetwork(null)}
+          onOpenUser={onOpenUser}
+          onOpenCrew={(crew) => onSelectCrew(crew)}
+        />
+        {renderGlobalSearchModal()}
+      </>
     );
   }
 
@@ -520,6 +896,12 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
             <div className="absolute inset-0 bg-gradient-to-t from-[#100D18] via-black/30 to-transparent" />
             <div className="absolute top-3 left-3 flex items-center gap-1.5 text-[11px] font-mono-tabular font-bold text-[#FACC15] bg-black/70 px-2.5 py-1 rounded-lg">
               <span>{net.netId}</span>
+              {isNetworkVerifiedForHosting(net) && (
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-sans font-semibold text-emerald-300 border-l border-white/15 pl-1.5">
+                  <ShieldCheck className="w-3 h-3" />
+                  Verified
+                </span>
+              )}
             </div>
             <div className="absolute top-3 right-3 text-[11px] font-semibold text-zinc-200 bg-black/70 px-2.5 py-1 rounded-lg flex items-center gap-1">
               {net.visibility === 'private' ? (
@@ -743,40 +1125,11 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
     );
   };
 
-  const mainEntry: NetworkMainEntry =
-    subTab === 'my_crowd' ? 'my_crowd' : subTab === 'chats' ? 'chats' : 'create_network';
-
-  const activeTempGroups = useMemo(
-    () => filterActiveTemporaryGroups(temporaryGroups, blockedUids, Date.now()),
-    [temporaryGroups, blockedUids]
-  );
-
-  const activeTempChats = useMemo(
-    () => filterActiveTemporaryChats(temporaryChats, me.uid, blockedUids, Date.now()),
-    [temporaryChats, me.uid, blockedUids]
-  );
-
-  const pendingCrowdInvitesCount = useMemo(
-    () =>
-      activeTempGroups.filter((g) =>
-        g.members.some((m) => m.uid === me.uid && m.status === 'pending')
-      ).length,
-    [activeTempGroups, me.uid]
-  );
-
-  const pendingChatRequestsCount = useMemo(
-    () =>
-      activeTempChats.filter(
-        (c) => c.status === 'pending' && c.recipientUid === me.uid
-      ).length,
-    [activeTempChats, me.uid]
-  );
-
   return (
     <div className="space-y-6">
       {/* Network Top Entry — Strictly Three Main Entry Buttons */}
       <section className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#FACC15]">
               Nightlife Social Graph
@@ -788,6 +1141,15 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
               Build 24-hour crowds, manage temporary chats, or run permanent nightlife networks.
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={handleOpenSearch}
+            className="min-h-[42px] px-4 rounded-2xl bg-[#100D18] hover:bg-white/10 border border-violet-500/35 text-xs font-bold text-[#FACC15] flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Search className="w-4 h-4" />
+            <span>Search Profiles</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
@@ -902,6 +1264,8 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
           events={events}
           bookings={crowdBookings}
           groups={temporaryGroups}
+          networks={networks}
+          networkMembers={networkMembers}
           onOpenTempChat={(thread) => {
             onSelectTempChatId(thread.id);
             onSubTabChange('chats');
@@ -1669,6 +2033,8 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
           </form>
         </div>
       )}
+
+      {renderGlobalSearchModal()}
     </div>
   );
 };

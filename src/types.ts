@@ -267,6 +267,8 @@ export interface UniqueIdRecord {
 
 export type EntityVisibility = 'public' | 'private';
 
+export type NetworkHostVerificationStatus = 'pending' | 'verified' | 'rejected';
+
 export interface Network {
   id: string;
   netId: string;
@@ -284,6 +286,12 @@ export interface Network {
   followerCount: number;
   crewCount: number;
   status: 'active' | 'suspended';
+  hostVerificationStatus?: NetworkHostVerificationStatus;
+  verifiedForHosting?: boolean;
+  verifiedByUid?: string;
+  verifiedAt?: Timestamp | null;
+  hostQualificationNote?: string;
+  promoterUids?: string[];
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

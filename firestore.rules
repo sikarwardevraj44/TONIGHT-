@@ -471,7 +471,10 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'netId', 'name', 'description', 'city', 'coverImage', 'avatarImage',
           'ownerUid', 'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
-          'memberCount', 'followerCount', 'crewCount', 'status', 'createdAt', 'updatedAt'
+          'memberCount', 'followerCount', 'crewCount', 'status',
+          'hostVerificationStatus', 'verifiedForHosting', 'verifiedByUid',
+          'verifiedAt', 'hostQualificationNote', 'promoterUids',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidUniqueCode(data.netId, 'NET') &&
@@ -489,6 +492,12 @@ service cloud.firestore {
         data.followerCount is number && data.followerCount >= 0 && data.followerCount <= 10000000 &&
         data.crewCount is number && data.crewCount >= 0 && data.crewCount <= 10000 &&
         data.status in ['active', 'suspended'] &&
+        (!('hostVerificationStatus' in data) || data.hostVerificationStatus in ['pending', 'verified', 'rejected']) &&
+        (!('verifiedForHosting' in data) || data.verifiedForHosting is bool) &&
+        (!('verifiedByUid' in data) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128)) &&
+        (!('verifiedAt' in data) || data.verifiedAt == null || data.verifiedAt is timestamp) &&
+        (!('hostQualificationNote' in data) || (data.hostQualificationNote is string && data.hostQualificationNote.size() <= 300)) &&
+        (!('promoterUids' in data) || (data.promoterUids is list && data.promoterUids.size() <= 30)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1800,6 +1809,8 @@ service cloud.firestore {
         incoming().memberCount == 1 &&
         incoming().followerCount == 0 &&
         incoming().crewCount == 0 &&
+        (!('verifiedForHosting' in incoming()) || incoming().verifiedForHosting == false) &&
+        (!('hostVerificationStatus' in incoming()) || incoming().hostVerificationStatus == 'pending') &&
         existsAfter(/databases/$(database)/documents/uniqueIds/$(incoming().netId)) &&
         existsAfter(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid)) &&
         incoming().createdAt == request.time &&
@@ -1809,43 +1820,49 @@ service cloud.firestore {
         isValidNetwork(incoming()) &&
         incoming().id == existing().id &&
         incoming().netId == existing().netId &&
-        incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          hasAdminPermission('users') || (
-            existing().ownerUid == request.auth.uid &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'city', 'coverImage', 'avatarImage',
-              'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
-              'memberCount', 'crewCount', 'updatedAt'
-            ])
-          ) || (
-            existing().status == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) && (
+          hasAdminPermission('users') ||
+          hasAdminPermission('promoters') || (
+            incoming().ownerUid == existing().ownerUid && (
               (
-                incoming().followerCount == existing().followerCount + 1 &&
-                !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
-                existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+                existing().ownerUid == request.auth.uid &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'name', 'description', 'city', 'coverImage', 'avatarImage',
+                  'ownerTonightId', 'ownerName', 'ownerPhotoUrl', 'visibility',
+                  'memberCount', 'crewCount', 'updatedAt'
+                ])
               ) || (
-                incoming().followerCount == existing().followerCount - 1 &&
-                incoming().followerCount >= 0 &&
-                exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
-                !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+                existing().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt']) && (
+                  (
+                    incoming().followerCount == existing().followerCount + 1 &&
+                    !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
+                    existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+                  ) || (
+                    incoming().followerCount == existing().followerCount - 1 &&
+                    incoming().followerCount >= 0 &&
+                    exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId)) &&
+                    !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_network_' + networkId))
+                  )
+                )
+              ) || (
+                existing().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+                incoming().memberCount == existing().memberCount - 1 &&
+                incoming().memberCount >= 0 &&
+                exists(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid)) &&
+                !existsAfter(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid))
               )
             )
-          ) || (
-            existing().status == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
-            incoming().memberCount == existing().memberCount - 1 &&
-            incoming().memberCount >= 0 &&
-            exists(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid)) &&
-            !existsAfter(/databases/$(database)/documents/networkMembers/$(networkId + '_' + request.auth.uid))
           )
         );
 
       allow delete: if isValidId(networkId) && isSignedIn() && (
-        existing().ownerUid == request.auth.uid || hasAdminPermission('users')
+        existing().ownerUid == request.auth.uid ||
+        hasAdminPermission('users') ||
+        hasAdminPermission('promoters')
       );
     }
 
@@ -1952,7 +1969,8 @@ service cloud.firestore {
         memberId == (incoming().networkId + '_' + incoming().userUid) &&
         incoming().status == 'approved' &&
         incoming().joinedAt == request.time && (
-          hasAdminPermission('users') || (
+          hasAdminPermission('users') ||
+          hasAdminPermission('promoters') || (
             incoming().userUid == request.auth.uid &&
             incoming().role == 'owner' &&
             existsAfter(/databases/$(database)/documents/networks/$(incoming().networkId))
@@ -1968,7 +1986,8 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().networkId == existing().networkId &&
         incoming().userUid == existing().userUid && (
-          hasAdminPermission('users') || (
+          hasAdminPermission('users') ||
+          hasAdminPermission('promoters') || (
             exists(/databases/$(database)/documents/networks/$(existing().networkId)) &&
             get(/databases/$(database)/documents/networks/$(existing().networkId)).data.ownerUid == request.auth.uid
           )
@@ -1976,6 +1995,7 @@ service cloud.firestore {
 
       allow delete: if isValidCompositeId(memberId) && isSignedIn() && (
         hasAdminPermission('users') ||
+        hasAdminPermission('promoters') ||
         (existing().userUid == request.auth.uid && existing().role != 'owner') ||
         (exists(/databases/$(database)/documents/networks/$(existing().networkId)) &&
           get(/databases/$(database)/documents/networks/$(existing().networkId)).data.ownerUid == request.auth.uid &&
@@ -2005,7 +2025,8 @@ service cloud.firestore {
         memberId == (incoming().crewId + '_' + incoming().userUid) &&
         incoming().status == 'approved' &&
         incoming().joinedAt == request.time && (
-          hasAdminPermission('users') || (
+          hasAdminPermission('users') ||
+          hasAdminPermission('promoters') || (
             incoming().userUid == request.auth.uid &&
             incoming().role == 'owner' &&
             existsAfter(/databases/$(database)/documents/crews/$(incoming().crewId))
@@ -2024,7 +2045,8 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().crewId == existing().crewId &&
         incoming().userUid == existing().userUid && (
-          hasAdminPermission('users') || (
+          hasAdminPermission('users') ||
+          hasAdminPermission('promoters') || (
             exists(/databases/$(database)/documents/crews/$(existing().crewId)) &&
             get(/databases/$(database)/documents/crews/$(existing().crewId)).data.ownerUid == request.auth.uid
           )
@@ -2032,6 +2054,7 @@ service cloud.firestore {
 
       allow delete: if isValidCompositeId(memberId) && isSignedIn() && (
         hasAdminPermission('users') ||
+        hasAdminPermission('promoters') ||
         (existing().userUid == request.auth.uid && existing().role != 'owner') ||
         (exists(/databases/$(database)/documents/crews/$(existing().crewId)) &&
           (
