@@ -419,7 +419,8 @@ service cloud.firestore {
           'match', 'destination', 'confirmation', 'expiry', 'promotion', 'guest_list', 'account',
           'follow', 'network_request', 'network_approved', 'network_declined',
           'crew_request', 'crew_approved', 'crew_declined', 'network_invite',
-          'crowd_submission', 'assignment', 'booking_qr', 'payout', 'dispute', 'feedback'
+          'crowd_submission', 'assignment', 'booking_qr', 'payout', 'dispute', 'feedback',
+          'crowd_invite', 'crowd_invite_accepted', 'temp_chat_request', 'temp_chat_accepted', 'temp_chat_message'
         ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
@@ -440,7 +441,7 @@ service cloud.firestore {
         isValidId(data.id) &&
         isValidId(data.reporterUid) &&
         isValidId(data.targetUid) &&
-        data.targetType in ['user', 'match', 'photo', 'network', 'crew'] &&
+        data.targetType in ['user', 'match', 'photo', 'network', 'crew', 'temp_chat', 'crowd_group'] &&
         data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 260 &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120 &&
         data.details is string && data.details.size() <= 500 &&
@@ -1083,6 +1084,143 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidTemporaryCrowdGroup(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'hostUid', 'hostTonightId', 'hostName', 'hostPhotoUrl',
+          'clubId', 'clubName', 'eventId', 'eventTitle',
+          'selectedPromoterUid', 'selectedPromoterTonightId', 'selectedPromoterName',
+          'promoterChatId', 'groupChatId', 'bookingId', 'bookingCode',
+          'hostLocked', 'status', 'members', 'participantUids', 'acceptedUids',
+          'pendingUids', 'acceptedCount', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'hostUid', 'hostTonightId', 'hostName', 'hostPhotoUrl',
+          'clubId', 'clubName', 'eventId', 'eventTitle',
+          'selectedPromoterUid', 'selectedPromoterTonightId', 'selectedPromoterName',
+          'promoterChatId', 'groupChatId', 'bookingId', 'bookingCode',
+          'hostLocked', 'status', 'members', 'participantUids', 'acceptedUids',
+          'pendingUids', 'acceptedCount', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        isValidId(data.hostUid) &&
+        data.hostTonightId is string && data.hostTonightId.size() <= 24 &&
+        data.hostName is string && data.hostName.size() <= 80 &&
+        isSafeImageString(data.hostPhotoUrl) &&
+        data.clubId is string && data.clubId.size() <= 128 &&
+        data.clubName is string && data.clubName.size() <= 100 &&
+        data.eventId is string && data.eventId.size() <= 128 &&
+        data.eventTitle is string && data.eventTitle.size() <= 120 &&
+        data.selectedPromoterUid is string && data.selectedPromoterUid.size() <= 128 &&
+        data.selectedPromoterTonightId is string && data.selectedPromoterTonightId.size() <= 24 &&
+        data.selectedPromoterName is string && data.selectedPromoterName.size() <= 80 &&
+        data.promoterChatId is string && data.promoterChatId.size() <= 160 &&
+        data.groupChatId is string && data.groupChatId.size() <= 160 &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        data.hostLocked is bool &&
+        data.status in ['active', 'host_selected', 'expired'] &&
+        data.members is list && data.members.size() >= 1 && data.members.size() <= 25 &&
+        data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 25 &&
+        data.acceptedUids is list && data.acceptedUids.size() >= 1 && data.acceptedUids.size() <= 25 &&
+        data.pendingUids is list && data.pendingUids.size() <= 25 &&
+        data.acceptedCount is number && data.acceptedCount >= 1 && data.acceptedCount <= 25 &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTemporaryChatThread(data) {
+      return data.keys().hasAll([
+          'id', 'kind', 'title', 'initiatedByUid', 'recipientUid',
+          'participantUids', 'participantNames', 'participantPhotos', 'participantTonightIds',
+          'crowdGroupId', 'crowdGroupTitle', 'acceptedMemberCount',
+          'selectedClubId', 'selectedClubName', 'selectedEventId', 'selectedEventTitle',
+          'promoterUid', 'promoterTonightId', 'promoterName',
+          'bookingId', 'bookingCode', 'assignmentStatus',
+          'sharedWhatsapp', 'whatsappSharedByUid',
+          'status', 'messageCount', 'lastSenderUid', 'lastSenderName', 'lastMessageAt',
+          'createdAt', 'acceptedAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'kind', 'title', 'initiatedByUid', 'recipientUid',
+          'participantUids', 'participantNames', 'participantPhotos', 'participantTonightIds',
+          'crowdGroupId', 'crowdGroupTitle', 'acceptedMemberCount',
+          'selectedClubId', 'selectedClubName', 'selectedEventId', 'selectedEventTitle',
+          'promoterUid', 'promoterTonightId', 'promoterName',
+          'bookingId', 'bookingCode', 'assignmentStatus',
+          'sharedWhatsapp', 'whatsappSharedByUid',
+          'status', 'messageCount', 'lastSenderUid', 'lastSenderName', 'lastMessageAt',
+          'createdAt', 'acceptedAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidCompositeId(data.id) &&
+        data.kind in ['my_crowd_group', 'promoter', 'friend', 'direct_id'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        isValidId(data.initiatedByUid) &&
+        data.recipientUid is string && data.recipientUid.size() <= 128 &&
+        data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 30 &&
+        data.participantNames is map &&
+        data.participantPhotos is map &&
+        data.participantTonightIds is map &&
+        data.crowdGroupId is string && data.crowdGroupId.size() <= 128 &&
+        data.crowdGroupTitle is string && data.crowdGroupTitle.size() <= 80 &&
+        data.acceptedMemberCount is number && data.acceptedMemberCount >= 0 && data.acceptedMemberCount <= 30 &&
+        data.selectedClubId is string && data.selectedClubId.size() <= 128 &&
+        data.selectedClubName is string && data.selectedClubName.size() <= 100 &&
+        data.selectedEventId is string && data.selectedEventId.size() <= 128 &&
+        data.selectedEventTitle is string && data.selectedEventTitle.size() <= 120 &&
+        data.promoterUid is string && data.promoterUid.size() <= 128 &&
+        data.promoterTonightId is string && data.promoterTonightId.size() <= 24 &&
+        data.promoterName is string && data.promoterName.size() <= 80 &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        data.bookingCode is string && data.bookingCode.size() <= 24 &&
+        data.assignmentStatus is string && data.assignmentStatus.size() <= 60 &&
+        data.sharedWhatsapp is string && data.sharedWhatsapp.size() <= 32 &&
+        data.whatsappSharedByUid is string && data.whatsappSharedByUid.size() <= 128 &&
+        data.status in ['pending', 'accepted', 'declined', 'expired'] &&
+        data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 50000 &&
+        data.lastSenderUid is string && data.lastSenderUid.size() <= 128 &&
+        data.lastSenderName is string && data.lastSenderName.size() <= 80 &&
+        (data.lastMessageAt == null || data.lastMessageAt is timestamp) &&
+        data.createdAt is timestamp &&
+        (data.acceptedAt == null || data.acceptedAt is timestamp) &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTemporaryChatPair(data) {
+      return data.keys().hasAll([
+          'id', 'participants', 'initiatedByUid', 'recipientUid',
+          'activeChatId', 'status', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'participants', 'initiatedByUid', 'recipientUid',
+          'activeChatId', 'status', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidCompositeId(data.id) &&
+        data.participants is list && data.participants.size() == 2 &&
+        isValidId(data.initiatedByUid) &&
+        isValidId(data.recipientUid) &&
+        data.initiatedByUid != data.recipientUid &&
+        isValidCompositeId(data.activeChatId) &&
+        data.status in ['pending', 'accepted', 'declined', 'expired'] &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTemporaryChatMessage(data) {
+      return data.keys().hasAll(['id', 'chatId', 'senderUid', 'senderName', 'senderTonightId', 'text', 'messageType', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'chatId', 'senderUid', 'senderName', 'senderTonightId', 'text', 'messageType', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidCompositeId(data.chatId) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() <= 80 &&
+        data.senderTonightId is string && data.senderTonightId.size() <= 24 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.messageType in ['text', 'system', 'whatsapp_share'] &&
+        data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Match Rules
     // -------------------------------------------------------------------------
@@ -1488,6 +1626,22 @@ service cloud.firestore {
               existsAfter(/databases/$(database)/documents/crowdBookings/$(incoming().relatedId)) ||
               exists(/databases/$(database)/documents/crowdSubmissions/$(incoming().relatedId)) ||
               existsAfter(/databases/$(database)/documents/crowdSubmissions/$(incoming().relatedId))
+            )
+          ) || (
+            incoming().type in ['crowd_invite', 'crowd_invite_accepted'] &&
+            incoming().relatedId.size() > 0 &&
+            !isUserBlockedPair(request.auth.uid, incoming().userId) &&
+            (
+              exists(/databases/$(database)/documents/temporaryGroups/$(incoming().relatedId)) ||
+              existsAfter(/databases/$(database)/documents/temporaryGroups/$(incoming().relatedId))
+            )
+          ) || (
+            incoming().type in ['temp_chat_request', 'temp_chat_accepted', 'temp_chat_message'] &&
+            incoming().relatedId.size() > 0 &&
+            !isUserBlockedPair(request.auth.uid, incoming().userId) &&
+            (
+              exists(/databases/$(database)/documents/temporaryChats/$(incoming().relatedId)) ||
+              existsAfter(/databases/$(database)/documents/temporaryChats/$(incoming().relatedId))
             )
           )
         );
@@ -2387,6 +2541,309 @@ service cloud.firestore {
         incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 24-Hour MY CROWD Groups & Temporary Chats (Strict Backend Expiry & Anti-Spam)
+    // -------------------------------------------------------------------------
+
+    match /temporaryGroups/{groupId} {
+      allow get: if isValidId(groupId) && isSignedIn() && (
+        resource == null ||
+        isAdmin() || (
+          request.auth.uid in resource.data.participantUids &&
+          request.time < resource.data.expiresAt
+        )
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantUids ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(groupId) && isSignedIn() &&
+        isValidTemporaryCrowdGroup(incoming()) &&
+        incoming().id == groupId &&
+        incoming().hostUid == request.auth.uid &&
+        request.auth.uid in incoming().participantUids &&
+        request.auth.uid in incoming().acceptedUids &&
+        incoming().hostLocked == false &&
+        incoming().selectedPromoterUid == '' &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(24, 'h') + duration.value(2, 'm');
+
+      allow update: if isValidId(groupId) && isSignedIn() &&
+        isValidTemporaryCrowdGroup(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            // Active group mutations MUST occur strictly before 24-hour expiry
+            request.time < existing().expiresAt && (
+              (
+                // Host managing unlocked group (invites, club/event, OR CHOOSE YOUR HOST promoter assignment)
+                existing().hostUid == request.auth.uid &&
+                existing().hostLocked == false &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'clubId', 'clubName', 'eventId', 'eventTitle',
+                  'selectedPromoterUid', 'selectedPromoterTonightId', 'selectedPromoterName',
+                  'promoterChatId', 'groupChatId', 'bookingId', 'bookingCode',
+                  'hostLocked', 'status', 'members', 'participantUids', 'acceptedUids',
+                  'pendingUids', 'acceptedCount', 'updatedAt'
+                ])
+              ) || (
+                // Host updating linked booking/chat details after promoter lock (cannot add/remove members)
+                existing().hostUid == request.auth.uid &&
+                existing().hostLocked == true &&
+                incoming().hostLocked == true &&
+                incoming().selectedPromoterUid == existing().selectedPromoterUid &&
+                incoming().members == existing().members &&
+                incoming().participantUids == existing().participantUids &&
+                incoming().acceptedUids == existing().acceptedUids &&
+                incoming().pendingUids == existing().pendingUids &&
+                incoming().acceptedCount == existing().acceptedCount &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'promoterChatId', 'groupChatId', 'bookingId', 'bookingCode', 'status', 'updatedAt'
+                ])
+              ) || (
+                // Invited member accepting or declining before host chooses promoter
+                existing().hostLocked == false &&
+                request.auth.uid in existing().participantUids &&
+                incoming().selectedPromoterUid == existing().selectedPromoterUid &&
+                incoming().hostLocked == existing().hostLocked &&
+                incoming().clubId == existing().clubId &&
+                incoming().eventId == existing().eventId &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'members', 'participantUids', 'acceptedUids', 'pendingUids', 'acceptedCount', 'updatedAt'
+                ])
+              ) || (
+                // Selected promoter updating linked booking status on active non-expired group
+                existing().selectedPromoterUid == request.auth.uid &&
+                incoming().hostLocked == existing().hostLocked &&
+                incoming().selectedPromoterUid == existing().selectedPromoterUid &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'bookingId', 'bookingCode', 'status', 'updatedAt'
+                ])
+              )
+            )
+          ) || (
+            // Expired group may ONLY transition status to expired (cannot assign promoter or change expiresAt)
+            request.time >= existing().expiresAt &&
+            request.auth.uid in existing().participantUids &&
+            incoming().status == 'expired' &&
+            incoming().selectedPromoterUid == existing().selectedPromoterUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(groupId) && isSignedIn() && (
+        isAdmin() ||
+        existing().hostUid == request.auth.uid ||
+        (request.auth.uid in existing().participantUids && request.time >= existing().expiresAt)
+      );
+    }
+
+    match /tempChatPairs/{pairId} {
+      allow get: if isValidCompositeId(pairId) && isSignedIn() && (
+        resource == null ||
+        isAdmin() ||
+        request.auth.uid in resource.data.participants
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        request.auth.uid in resource.data.participants
+      );
+
+      allow create: if isValidCompositeId(pairId) && isSignedIn() &&
+        isValidTemporaryChatPair(incoming()) &&
+        incoming().id == pairId &&
+        request.auth.uid in incoming().participants &&
+        incoming().initiatedByUid == request.auth.uid &&
+        !isUserBlockedPair(incoming().initiatedByUid, incoming().recipientUid) &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(24, 'h') + duration.value(2, 'm') &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidCompositeId(pairId) && isSignedIn() &&
+        isValidTemporaryChatPair(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            // Recipient accepting or declining pending request
+            request.auth.uid == existing().recipientUid &&
+            existing().status == 'pending' &&
+            incoming().status in ['accepted', 'declined'] &&
+            incoming().expiresAt == existing().expiresAt
+          ) || (
+            // After 24h expiry of an accepted (non-declined) session, either participant may start fresh session
+            request.auth.uid in existing().participants &&
+            existing().status != 'declined' &&
+            request.time >= existing().expiresAt &&
+            !isUserBlockedPair(incoming().initiatedByUid, incoming().recipientUid) &&
+            incoming().initiatedByUid == request.auth.uid &&
+            incoming().expiresAt > request.time &&
+            incoming().expiresAt <= request.time + duration.value(24, 'h') + duration.value(2, 'm')
+          ) || (
+            // Recipient may always un-decline / re-open if they initiate back
+            request.auth.uid == existing().recipientUid &&
+            existing().status == 'declined' &&
+            !isUserBlockedPair(incoming().initiatedByUid, incoming().recipientUid) &&
+            incoming().expiresAt > request.time &&
+            incoming().expiresAt <= request.time + duration.value(24, 'h') + duration.value(2, 'm')
+          )
+        );
+
+      allow delete: if isValidCompositeId(pairId) && isAdmin();
+    }
+
+    match /temporaryChats/{chatId} {
+      allow get: if isValidCompositeId(chatId) && isSignedIn() && (
+        resource == null ||
+        isAdmin() || (
+          request.auth.uid in resource.data.participantUids &&
+          request.time < resource.data.expiresAt
+        )
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.participantUids ||
+        isAdmin()
+      );
+
+      allow create: if isValidCompositeId(chatId) && isSignedIn() &&
+        isValidTemporaryChatThread(incoming()) &&
+        incoming().id == chatId &&
+        incoming().initiatedByUid == request.auth.uid &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().messageCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().sharedWhatsapp == '' ||
+          (incoming().kind == 'promoter' && incoming().whatsappSharedByUid == request.auth.uid)
+        ) &&
+        (
+          incoming().recipientUid == '' ||
+          !isUserBlockedPair(request.auth.uid, incoming().recipientUid)
+        ) &&
+        (
+          incoming().kind != 'direct_id' ||
+          (
+            incoming().status == 'pending' &&
+            incoming().recipientUid != '' &&
+            incoming().recipientUid != request.auth.uid
+          )
+        ) &&
+        (
+          (
+            incoming().crowdGroupId != '' &&
+            exists(/databases/$(database)/documents/temporaryGroups/$(incoming().crowdGroupId)) &&
+            request.time < get(/databases/$(database)/documents/temporaryGroups/$(incoming().crowdGroupId)).data.expiresAt &&
+            incoming().expiresAt == get(/databases/$(database)/documents/temporaryGroups/$(incoming().crowdGroupId)).data.expiresAt
+          ) || (
+            incoming().crowdGroupId == '' &&
+            incoming().expiresAt > request.time &&
+            incoming().expiresAt <= request.time + duration.value(24, 'h') + duration.value(2, 'm')
+          )
+        );
+
+      allow update: if isValidCompositeId(chatId) && isSignedIn() &&
+        isValidTemporaryChatThread(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().kind == existing().kind &&
+        incoming().initiatedByUid == existing().initiatedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid in existing().participantUids &&
+            request.time < existing().expiresAt && (
+              (
+                // Recipient accepts or declines a pending message request
+                request.auth.uid == existing().recipientUid &&
+                existing().status == 'pending' &&
+                incoming().status in ['accepted', 'declined'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAt', 'updatedAt'])
+              ) || (
+                // Accepted chat participant updates message metadata when posting a message (cannot extend expiresAt!)
+                existing().status == 'accepted' &&
+                incoming().status == 'accepted' &&
+                (
+                  existing().recipientUid == '' ||
+                  !isUserBlockedPair(existing().initiatedByUid, existing().recipientUid)
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'messageCount', 'lastSenderUid', 'lastSenderName', 'lastMessageAt', 'updatedAt'
+                ])
+              ) || (
+                // Promoter sharing verified WhatsApp opt-in inside active promoter chat
+                existing().kind == 'promoter' &&
+                existing().status == 'accepted' &&
+                request.auth.uid == existing().promoterUid &&
+                incoming().whatsappSharedByUid == request.auth.uid &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['sharedWhatsapp', 'whatsappSharedByUid', 'updatedAt'])
+              ) || (
+                // Host or promoter syncing linked crowd group club/event/booking status inside chat
+                existing().crowdGroupId != '' &&
+                (request.auth.uid == existing().initiatedByUid || request.auth.uid == existing().promoterUid) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'participantUids', 'participantNames', 'participantPhotos', 'participantTonightIds',
+                  'acceptedMemberCount', 'selectedClubId', 'selectedClubName', 'selectedEventId',
+                  'selectedEventTitle', 'bookingId', 'bookingCode', 'assignmentStatus', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidCompositeId(chatId) && isSignedIn() && (
+        isAdmin() || (
+          request.auth.uid in existing().participantUids &&
+          (request.time >= existing().expiresAt || existing().status == 'declined')
+        )
+      );
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/temporaryChats/$(chatId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.participantUids &&
+            get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.status == 'accepted' &&
+            request.time < get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.expiresAt
+          )
+        );
+
+        allow create: if isValidId(messageId) && isSignedIn() &&
+          isValidTemporaryChatMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().chatId == chatId &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/temporaryChats/$(chatId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.participantUids &&
+          get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.status == 'accepted' &&
+          request.time < get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.expiresAt &&
+          (
+            get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.recipientUid == '' ||
+            !isUserBlockedPair(
+              get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.initiatedByUid,
+              get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.recipientUid
+            )
+          );
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/temporaryChats/$(chatId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.participantUids &&
+            request.time >= get(/databases/$(database)/documents/temporaryChats/$(chatId)).data.expiresAt
+          )
+        );
+      }
     }
   }
 }

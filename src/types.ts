@@ -223,7 +223,12 @@ export type NotificationType =
   | 'booking_qr'
   | 'payout'
   | 'dispute'
-  | 'feedback';
+  | 'feedback'
+  | 'crowd_invite'
+  | 'crowd_invite_accepted'
+  | 'temp_chat_request'
+  | 'temp_chat_accepted'
+  | 'temp_chat_message';
 
 export interface AppNotification {
   id: string;
@@ -240,7 +245,7 @@ export interface SafetyReport {
   id: string;
   reporterUid: string;
   targetUid: string;
-  targetType: 'user' | 'match' | 'photo' | 'network' | 'crew';
+  targetType: 'user' | 'match' | 'photo' | 'network' | 'crew' | 'temp_chat' | 'crowd_group';
   targetId: string;
   reason: string;
   details: string;
@@ -904,5 +909,100 @@ export interface BusinessAuditLog {
   previousStatus: string;
   newStatus: string;
   metadataSummary: string;
+  createdAt: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
+// 24-Hour MY CROWD Groups & Temporary Chats (Strict Backend Expiry)
+// ---------------------------------------------------------------------------
+
+export interface TemporaryCrowdMember {
+  uid: string;
+  tonightId: string;
+  name: string;
+  photoUrl: string;
+  role: 'host' | 'member';
+  status: 'pending' | 'accepted' | 'declined';
+  invitedAtMs: number;
+  respondedAtMs: number;
+}
+
+export interface TemporaryCrowdGroup {
+  id: string;
+  title: string;
+  hostUid: string;
+  hostTonightId: string;
+  hostName: string;
+  hostPhotoUrl: string;
+  clubId: string;
+  clubName: string;
+  eventId: string;
+  eventTitle: string;
+  selectedPromoterUid: string;
+  selectedPromoterTonightId: string;
+  selectedPromoterName: string;
+  promoterChatId: string;
+  groupChatId: string;
+  bookingId: string;
+  bookingCode: string;
+  hostLocked: boolean;
+  status: 'active' | 'host_selected' | 'expired';
+  members: TemporaryCrowdMember[];
+  participantUids: string[];
+  acceptedUids: string[];
+  pendingUids: string[];
+  acceptedCount: number;
+  createdAt: Timestamp;
+  expiresAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type TemporaryChatKind = 'my_crowd_group' | 'promoter' | 'friend' | 'direct_id';
+export type TemporaryChatStatus = 'pending' | 'accepted' | 'declined' | 'expired';
+
+export interface TemporaryChatThread {
+  id: string;
+  kind: TemporaryChatKind;
+  title: string;
+  initiatedByUid: string;
+  recipientUid: string;
+  participantUids: string[];
+  participantNames: Record<string, string>;
+  participantPhotos: Record<string, string>;
+  participantTonightIds: Record<string, string>;
+  crowdGroupId: string;
+  crowdGroupTitle: string;
+  acceptedMemberCount: number;
+  selectedClubId: string;
+  selectedClubName: string;
+  selectedEventId: string;
+  selectedEventTitle: string;
+  promoterUid: string;
+  promoterTonightId: string;
+  promoterName: string;
+  bookingId: string;
+  bookingCode: string;
+  assignmentStatus: string;
+  sharedWhatsapp: string;
+  whatsappSharedByUid: string;
+  status: TemporaryChatStatus;
+  messageCount: number;
+  lastSenderUid: string;
+  lastSenderName: string;
+  lastMessageAt: Timestamp | null;
+  createdAt: Timestamp;
+  acceptedAt: Timestamp | null;
+  expiresAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface TemporaryChatMessage {
+  id: string;
+  chatId: string;
+  senderUid: string;
+  senderName: string;
+  senderTonightId: string;
+  text: string;
+  messageType: 'text' | 'system' | 'whatsapp_share';
   createdAt: Timestamp;
 }

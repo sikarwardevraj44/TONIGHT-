@@ -234,7 +234,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "type": { "type": "string", "enum": ["match", "destination", "confirmation", "expiry", "promotion", "guest_list", "account", "follow", "network_request", "network_approved", "network_declined", "crew_request", "crew_approved", "crew_declined", "network_invite", "crowd_submission", "assignment", "booking_qr", "payout", "dispute", "feedback"] },
+        "type": { "type": "string", "enum": ["match", "destination", "confirmation", "expiry", "promotion", "guest_list", "account", "follow", "network_request", "network_approved", "network_declined", "crew_request", "crew_approved", "crew_declined", "network_invite", "crowd_submission", "assignment", "booking_qr", "payout", "dispute", "feedback", "crowd_invite", "crowd_invite_accepted", "temp_chat_request", "temp_chat_accepted", "temp_chat_message"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "body": { "type": "string", "minLength": 1, "maxLength": 300 },
         "relatedId": { "type": "string", "maxLength": 260 },
@@ -245,13 +245,13 @@
     },
     "Report": {
       "title": "Report",
-      "description": "Trust & safety user, match, photo, network, or crew moderation report.",
+      "description": "Trust & safety user, match, photo, network, crew, crowd group, or temporary chat moderation report.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "targetType": { "type": "string", "enum": ["user", "match", "photo", "network", "crew"] },
+        "targetType": { "type": "string", "enum": ["user", "match", "photo", "network", "crew", "temp_chat", "crowd_group"] },
         "targetId": { "type": "string", "minLength": 1, "maxLength": 260 },
         "reason": { "type": "string", "minLength": 1, "maxLength": 120 },
         "details": { "type": "string", "maxLength": 500 },
@@ -803,6 +803,98 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "action", "entityType", "entityId", "actorUid", "actorRole", "previousStatus", "newStatus", "createdAt"]
+    },
+    "TemporaryCrowdGroup": {
+      "title": "TemporaryCrowdGroup",
+      "description": "24-hour temporary MY CROWD group with pending invites, accepted roster, club/event choice, and immutable expiresAt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostTonightId": { "type": "string", "maxLength": 24 },
+        "hostName": { "type": "string", "maxLength": 80 },
+        "hostPhotoUrl": { "type": "string", "maxLength": 550000 },
+        "clubId": { "type": "string", "maxLength": 128 },
+        "clubName": { "type": "string", "maxLength": 100 },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "eventTitle": { "type": "string", "maxLength": 120 },
+        "selectedPromoterUid": { "type": "string", "maxLength": 128 },
+        "selectedPromoterTonightId": { "type": "string", "maxLength": 24 },
+        "selectedPromoterName": { "type": "string", "maxLength": 80 },
+        "promoterChatId": { "type": "string", "maxLength": 160 },
+        "groupChatId": { "type": "string", "maxLength": 160 },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "bookingCode": { "type": "string", "maxLength": 24 },
+        "hostLocked": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "host_selected", "expired"] },
+        "members": { "type": "array" },
+        "participantUids": { "type": "array" },
+        "acceptedUids": { "type": "array" },
+        "pendingUids": { "type": "array" },
+        "acceptedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "hostUid", "hostLocked", "status", "members", "participantUids", "acceptedUids", "pendingUids", "acceptedCount", "createdAt", "expiresAt", "updatedAt"]
+    },
+    "TemporaryChatThread": {
+      "title": "TemporaryChatThread",
+      "description": "24-hour temporary chat thread (MY CROWD group, promoter/host, friend, or exact TONIGHT ID request) with backend expiry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "kind": { "type": "string", "enum": ["my_crowd_group", "promoter", "friend", "direct_id"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "initiatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantPhotos": { "type": "object" },
+        "participantTonightIds": { "type": "object" },
+        "crowdGroupId": { "type": "string", "maxLength": 128 },
+        "crowdGroupTitle": { "type": "string", "maxLength": 80 },
+        "acceptedMemberCount": { "type": "number" },
+        "selectedClubId": { "type": "string", "maxLength": 128 },
+        "selectedClubName": { "type": "string", "maxLength": 100 },
+        "selectedEventId": { "type": "string", "maxLength": 128 },
+        "selectedEventTitle": { "type": "string", "maxLength": 120 },
+        "promoterUid": { "type": "string", "maxLength": 128 },
+        "promoterTonightId": { "type": "string", "maxLength": 24 },
+        "promoterName": { "type": "string", "maxLength": 80 },
+        "bookingId": { "type": "string", "maxLength": 128 },
+        "bookingCode": { "type": "string", "maxLength": 24 },
+        "assignmentStatus": { "type": "string", "maxLength": 60 },
+        "sharedWhatsapp": { "type": "string", "maxLength": 32 },
+        "whatsappSharedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "expired"] },
+        "messageCount": { "type": "number" },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastSenderName": { "type": "string", "maxLength": 80 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "title", "initiatedByUid", "participantUids", "status", "messageCount", "createdAt", "expiresAt", "updatedAt"]
+    },
+    "TemporaryChatMessage": {
+      "title": "TemporaryChatMessage",
+      "description": "Ephemeral message inside temporaryChats/{chatId}/messages subcollection enforced by parent 24h expiresAt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderTonightId": { "type": "string", "maxLength": 24 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "messageType": { "type": "string", "enum": ["text", "system", "whatsapp_share"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "senderUid", "text", "messageType", "createdAt"]
     }
   },
   "firestore": {
@@ -839,6 +931,9 @@
     "/bookingEarnings/{earningId}": { "schema": { "$ref": "#/entities/BookingEarning" }, "description": "Booking-level sourcing payout vs coordination fee ledger" },
     "/bookingDisputes/{disputeId}": { "schema": { "$ref": "#/entities/BookingDispute" }, "description": "Operational failure and payment/feedback disputes" },
     "/staffFeedback/{feedbackId}": { "schema": { "$ref": "#/entities/StaffFeedback" }, "description": "Verified gate staff coordination feedback" },
-    "/businessAuditLogs/{logId}": { "schema": { "$ref": "#/entities/BusinessAuditLog" }, "description": "Append-only operational audit trail" }
+    "/businessAuditLogs/{logId}": { "schema": { "$ref": "#/entities/BusinessAuditLog" }, "description": "Append-only operational audit trail" },
+    "/temporaryGroups/{groupId}": { "schema": { "$ref": "#/entities/TemporaryCrowdGroup" }, "description": "24-hour temporary MY CROWD groups" },
+    "/temporaryChats/{chatId}": { "schema": { "$ref": "#/entities/TemporaryChatThread" }, "description": "24-hour temporary chat threads and message requests" },
+    "/temporaryChats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/TemporaryChatMessage" }, "description": "Ephemeral chat messages subject to parent 24h expiry" }
   }
 }

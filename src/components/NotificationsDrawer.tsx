@@ -6,6 +6,7 @@ import {
   Clock,
   Globe,
   MapPin,
+  MessageSquare,
   Sparkles,
   Ticket,
   UserPlus,
@@ -58,6 +59,13 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
       case 'network_declined':
       case 'crew_declined':
         return <XCircle className="w-4 h-4 text-rose-400" />;
+      case 'crowd_invite':
+      case 'crowd_invite_accepted':
+        return <Users className="w-4 h-4 text-[#FACC15]" />;
+      case 'temp_chat_request':
+      case 'temp_chat_accepted':
+      case 'temp_chat_message':
+        return <MessageSquare className="w-4 h-4 text-violet-300" />;
       default:
         return <Bell className="w-4 h-4 text-zinc-400" />;
     }
@@ -128,7 +136,12 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                     n.type === 'crew_request' ||
                     n.type === 'crew_approved' ||
                     n.type === 'crew_declined' ||
-                    n.type === 'network_invite'
+                    n.type === 'network_invite' ||
+                    n.type === 'crowd_invite' ||
+                    n.type === 'crowd_invite_accepted' ||
+                    n.type === 'temp_chat_request' ||
+                    n.type === 'temp_chat_accepted' ||
+                    n.type === 'temp_chat_message'
                   ) {
                     onNavigate('networks');
                     onClose();

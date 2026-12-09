@@ -5,6 +5,7 @@ import {
   Globe,
   ImagePlus,
   Lock,
+  MessageSquare,
   Plus,
   Search,
   Sparkles,
@@ -27,9 +28,16 @@ import {
   Network,
   NetworkMember,
   PromoterRole,
+  TemporaryChatThread,
+  TemporaryCrowdGroup,
+  UserPrivate,
   UserProfile,
 } from '../types';
 import { compressImageFile, getSafeImageSrc } from '../lib/imageUtils';
+import {
+  filterActiveTemporaryChats,
+  filterActiveTemporaryGroups,
+} from '../lib/crowdChatLogic';
 import {
   approveJoinRequest,
   cancelJoinRequest,
@@ -45,8 +53,14 @@ import {
 import { CrewDetailView } from './CrewDetailView';
 import { NetworkDetailView } from './NetworkDetailView';
 import { CrowdHubPanel } from './CrowdHubPanel';
+import { MyCrowdPanel } from './MyCrowdPanel';
+import { TempChatsPanel } from './TempChatsPanel';
+
+export type NetworkMainEntry = 'my_crowd' | 'chats' | 'create_network';
 
 export type NetworksSubTab =
+  | 'my_crowd'
+  | 'chats'
   | 'discover'
   | 'my_networks'
   | 'following'
@@ -57,6 +71,7 @@ export type NetworksSubTab =
 
 interface NetworksViewProps {
   me: UserProfile;
+  myPrivate: UserPrivate | null;
   users: UserProfile[];
   allUsersById: Record<string, UserProfile>;
   networks: Network[];
@@ -73,6 +88,11 @@ interface NetworksViewProps {
   crowdSubmissions?: CrowdSubmission[];
   crowdBookings?: CrowdBooking[];
   bookingDisputes?: BookingDispute[];
+  temporaryGroups: TemporaryCrowdGroup[];
+  temporaryChats: TemporaryChatThread[];
+  activeTempChatId: string | null;
+  onSelectTempChatId: (chatId: string | null) => void;
+  onExpiredTrigger?: () => void;
   subTab: NetworksSubTab;
   onSubTabChange: (tab: NetworksSubTab) => void;
   selectedNetworkId: string | null;
@@ -84,6 +104,7 @@ interface NetworksViewProps {
 
 export const NetworksView: React.FC<NetworksViewProps> = ({
   me,
+  myPrivate,
   users,
   allUsersById,
   networks,
@@ -99,6 +120,11 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   events = [],
   crowdSubmissions = [],
   crowdBookings = [],
+  temporaryGroups,
+  temporaryChats,
+  activeTempChatId,
+  onSelectTempChatId,
+  onExpiredTrigger,
   subTab,
   onSubTabChange,
   selectedNetworkId,
@@ -717,38 +743,217 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
     );
   };
 
+  const mainEntry: NetworkMainEntry =
+    subTab === 'my_crowd' ? 'my_crowd' : subTab === 'chats' ? 'chats' : 'create_network';
+
+  const activeTempGroups = useMemo(
+    () => filterActiveTemporaryGroups(temporaryGroups, blockedUids, Date.now()),
+    [temporaryGroups, blockedUids]
+  );
+
+  const activeTempChats = useMemo(
+    () => filterActiveTemporaryChats(temporaryChats, me.uid, blockedUids, Date.now()),
+    [temporaryChats, me.uid, blockedUids]
+  );
+
+  const pendingCrowdInvitesCount = useMemo(
+    () =>
+      activeTempGroups.filter((g) =>
+        g.members.some((m) => m.uid === me.uid && m.status === 'pending')
+      ).length,
+    [activeTempGroups, me.uid]
+  );
+
+  const pendingChatRequestsCount = useMemo(
+    () =>
+      activeTempChats.filter(
+        (c) => c.status === 'pending' && c.recipientUid === me.uid
+      ).length,
+    [activeTempChats, me.uid]
+  );
+
   return (
     <div className="space-y-6">
-      {/* Header + Create Network CTA */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#FACC15]">
-            Crowd Ecosystem
-          </p>
-          <h1 className="text-3xl font-display font-bold text-white tracking-tight">
-            Networks &amp; Crews
-          </h1>
-          <p className="text-xs text-zinc-400">
-            Search TONIGHT IDs, explore city crowds, follow scenes, or join your crew.
-          </p>
+      {/* Network Top Entry — Strictly Three Main Entry Buttons */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#FACC15]">
+              Nightlife Social Graph
+            </p>
+            <h1 className="text-3xl font-display font-bold text-white tracking-tight">
+              Network
+            </h1>
+            <p className="text-xs text-zinc-400">
+              Build 24-hour crowds, manage temporary chats, or run permanent nightlife networks.
+            </p>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setNetAvatar('');
-            setNetCover('');
-            setErrorMsg('');
-            setShowCreateModal(true);
-          }}
-          className="min-h-[44px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Create Network</span>
-        </button>
-      </div>
+        <div className="grid grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => onSubTabChange('my_crowd')}
+            className={`min-h-[54px] px-3 py-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              mainEntry === 'my_crowd'
+                ? 'bg-violet-600/25 border-violet-400 text-white shadow-[0_0_24px_rgba(139,92,246,0.2)]'
+                : 'bg-[#100D18] border-white/10 text-zinc-300 hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <Users
+                className={`w-4 h-4 shrink-0 ${
+                  mainEntry === 'my_crowd' ? 'text-[#FACC15]' : 'text-violet-400'
+                }`}
+              />
+              {(pendingCrowdInvitesCount > 0 || activeTempGroups.length > 0) && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold ${
+                    pendingCrowdInvitesCount > 0
+                      ? 'bg-[#FACC15] text-black'
+                      : 'bg-white/10 text-zinc-200'
+                  }`}
+                >
+                  {pendingCrowdInvitesCount > 0
+                    ? `${pendingCrowdInvitesCount} new`
+                    : activeTempGroups.length}
+                </span>
+              )}
+            </div>
+            <span className="text-xs sm:text-sm font-display font-bold tracking-wide mt-1.5 block truncate">
+              MY CROWD
+            </span>
+          </button>
 
-      {/* Global Search Bar */}
+          <button
+            type="button"
+            onClick={() => onSubTabChange('chats')}
+            className={`min-h-[54px] px-3 py-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              mainEntry === 'chats'
+                ? 'bg-violet-600/25 border-violet-400 text-white shadow-[0_0_24px_rgba(139,92,246,0.2)]'
+                : 'bg-[#100D18] border-white/10 text-zinc-300 hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <MessageSquare
+                className={`w-4 h-4 shrink-0 ${
+                  mainEntry === 'chats' ? 'text-[#FACC15]' : 'text-violet-400'
+                }`}
+              />
+              {(pendingChatRequestsCount > 0 || activeTempChats.length > 0) && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold ${
+                    pendingChatRequestsCount > 0
+                      ? 'bg-[#FACC15] text-black'
+                      : 'bg-white/10 text-zinc-200'
+                  }`}
+                >
+                  {pendingChatRequestsCount > 0
+                    ? `${pendingChatRequestsCount} req`
+                    : activeTempChats.length}
+                </span>
+              )}
+            </div>
+            <span className="text-xs sm:text-sm font-display font-bold tracking-wide mt-1.5 block truncate">
+              CHATS
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (mainEntry !== 'create_network') {
+                onSubTabChange('discover');
+              }
+            }}
+            className={`min-h-[54px] px-3 py-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+              mainEntry === 'create_network'
+                ? 'bg-[#FACC15]/15 border-[#FACC15] text-white shadow-[0_0_24px_rgba(250,204,21,0.14)]'
+                : 'bg-[#100D18] border-white/10 text-zinc-300 hover:border-white/25 hover:text-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <Globe
+                className={`w-4 h-4 shrink-0 ${
+                  mainEntry === 'create_network' ? 'text-[#FACC15]' : 'text-violet-400'
+                }`}
+              />
+              {incomingRequests.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold bg-[#FACC15] text-black">
+                  {incomingRequests.length} req
+                </span>
+              )}
+            </div>
+            <span className="text-xs sm:text-sm font-display font-bold tracking-wide mt-1.5 block truncate">
+              CREATE NETWORK
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {mainEntry === 'my_crowd' && (
+        <MyCrowdPanel
+          me={me}
+          users={mergedUsers}
+          allUsersById={allUsersById}
+          follows={follows}
+          blockedUids={blockedUids}
+          clubs={clubs}
+          events={events}
+          bookings={crowdBookings}
+          groups={temporaryGroups}
+          onOpenTempChat={(thread) => {
+            onSelectTempChatId(thread.id);
+            onSubTabChange('chats');
+          }}
+        />
+      )}
+
+      {mainEntry === 'chats' && (
+        <TempChatsPanel
+          me={me}
+          myPrivate={myPrivate}
+          users={mergedUsers}
+          allUsersById={allUsersById}
+          follows={follows}
+          blockedUids={blockedUids}
+          clubs={clubs}
+          chats={temporaryChats}
+          activeChatId={activeTempChatId}
+          onSelectChatId={onSelectTempChatId}
+          onExpiredTrigger={onExpiredTrigger}
+        />
+      )}
+
+      {mainEntry === 'create_network' && (
+        <>
+          {/* Permanent Network Management Header + Create Network Modal Trigger */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-3xl bg-[#100D18] border border-violet-500/20 p-5">
+            <div>
+              <h2 className="text-xl font-display font-bold text-white">
+                Permanent Networks &amp; Crews
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Create permanent NET/CREW IDs, manage members, followers, and club crowd operations.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNetAvatar('');
+                setNetCover('');
+                setErrorMsg('');
+                setShowCreateModal(true);
+              }}
+              className="min-h-[42px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Permanent Network</span>
+            </button>
+          </div>
+
+          {/* Global Search Bar */}
       <div className="rounded-3xl bg-[#100D18] border border-violet-500/25 p-4 space-y-3">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
@@ -1275,6 +1480,8 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
           submissions={crowdSubmissions}
           bookings={crowdBookings}
         />
+      )}
+        </>
       )}
 
       {/* Create Network Modal */}

@@ -41,6 +41,8 @@ import {
   StaffFeedback,
   StaffRole,
   Swipe,
+  TemporaryChatThread,
+  TemporaryCrowdGroup,
   UserBlockRecord,
   UserPhoto,
   UserPrivate,
@@ -67,6 +69,12 @@ import {
   parseDeepLinkFromSearch,
   resolveEntityByCode,
 } from './lib/networkService';
+import {
+  filterActiveTemporaryChats,
+  filterActiveTemporaryGroups,
+  isTemporaryExpired,
+} from './lib/crowdChatLogic';
+import { deleteExpiredTemporaryRecords } from './lib/crowdChatService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
 import { OnboardingModal } from './components/OnboardingModal';
@@ -95,9 +103,11 @@ function TonightAppShell() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [inspectedProfile, setInspectedProfile] = useState<UserProfile | null>(null);
   const [viewedUserProfile, setViewedUserProfile] = useState<UserProfile | null>(null);
-  const [networksSubTab, setNetworksSubTab] = useState<NetworksSubTab>('discover');
+  const [networksSubTab, setNetworksSubTab] = useState<NetworksSubTab>('my_crowd');
   const [selectedNetworkId, setSelectedNetworkId] = useState<string | null>(null);
   const [selectedCrewId, setSelectedCrewId] = useState<string | null>(null);
+  const [activeTempChatId, setActiveTempChatId] = useState<string | null>(null);
+  const [expiredNotice, setExpiredNotice] = useState('');
   const [pendingDeepLink, setPendingDeepLink] = useState<DeepLinkTarget | null>(() =>
     parseDeepLinkFromSearch(window.location.search)
   );
@@ -175,6 +185,8 @@ function TonightAppShell() {
   const [adminJoinRequests, setAdminJoinRequests] = useState<JoinRequest[]>([]);
   const [userBlocks, setUserBlocks] = useState<UserBlockRecord[]>([]);
   const [adminUserBlocks, setAdminUserBlocks] = useState<UserBlockRecord[]>([]);
+  const [temporaryGroups, setTemporaryGroups] = useState<TemporaryCrowdGroup[]>([]);
+  const [temporaryChats, setTemporaryChats] = useState<TemporaryChatThread[]>([]);
 
   // Boot connection check & timer cleanup
   useEffect(() => {
@@ -216,6 +228,9 @@ function TonightAppShell() {
         setPromoterRecord(null);
         setMyStaffRole(null);
         setAdminSessionToken(null);
+        setTemporaryGroups([]);
+        setTemporaryChats([]);
+        setActiveTempChatId(null);
         setProfileLoading(false);
       } else {
         setLoadedProfileUid(null);
@@ -679,6 +694,36 @@ function TonightAppShell() {
           flushBlocks();
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'userBlocks/blocked', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'temporaryGroups'), where('participantUids', 'array-contains', uid), limit(60)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as TemporaryCrowdGroup)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setTemporaryGroups(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'temporaryGroups/mine', true)
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'temporaryChats'), where('participantUids', 'array-contains', uid), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as TemporaryChatThread)
+            .sort(
+              (a, b) =>
+                (b.lastMessageAt?.toMillis() || b.createdAt?.toMillis() || 0) -
+                (a.lastMessageAt?.toMillis() || a.createdAt?.toMillis() || 0)
+            );
+          setTemporaryChats(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'temporaryChats/mine', true)
       )
     );
 
@@ -1156,6 +1201,31 @@ function TonightAppShell() {
     return () => window.clearInterval(id);
   }, [myMatches]);
 
+  // Periodically delete expired 24-hour MY CROWD groups & temporary chats and clear stale active chat pointers
+  const triggerTemporaryExpirySweep = useCallback(() => {
+    if (!authUser) return;
+    void deleteExpiredTemporaryRecords(authUser.uid, temporaryGroups, temporaryChats);
+  }, [authUser, temporaryGroups, temporaryChats]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    if (temporaryGroups.length === 0 && temporaryChats.length === 0) return;
+    void deleteExpiredTemporaryRecords(authUser.uid, temporaryGroups, temporaryChats);
+    const id = window.setInterval(() => {
+      void deleteExpiredTemporaryRecords(authUser.uid, temporaryGroups, temporaryChats);
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [authUser, temporaryGroups, temporaryChats]);
+
+  useEffect(() => {
+    if (!activeTempChatId) return;
+    const target = temporaryChats.find((c) => c.id === activeTempChatId);
+    if (target && isTemporaryExpired(target)) {
+      setActiveTempChatId(null);
+      setExpiredNotice('Your active 24-hour conversation expired and was removed.');
+    }
+  }, [activeTempChatId, temporaryChats]);
+
   const nowMs = Date.now();
   const activeMatches = useMemo(
     () =>
@@ -1199,13 +1269,20 @@ function TonightAppShell() {
         .filter((c) => c.ownerUid === me.uid || c.adminUids.includes(me.uid))
         .map((c) => c.id)
     );
-    return joinRequests.filter(
+    const networkReqCount = joinRequests.filter(
       (r) =>
         r.status === 'pending' &&
         !blockedUids.has(r.applicantUid) &&
         (r.ownerUid === me.uid || (r.targetType === 'crew' && myAdminCrewIds.has(r.targetId)))
     ).length;
-  }, [me, crews, joinRequests, blockedUids]);
+    const crowdInviteCount = filterActiveTemporaryGroups(temporaryGroups, blockedUids).filter((g) =>
+      g.members.some((m) => m.uid === me.uid && m.status === 'pending')
+    ).length;
+    const tempChatReqCount = filterActiveTemporaryChats(temporaryChats, me.uid, blockedUids).filter(
+      (c) => c.status === 'pending' && c.recipientUid === me.uid
+    ).length;
+    return networkReqCount + crowdInviteCount + tempChatReqCount;
+  }, [me, crews, joinRequests, blockedUids, temporaryGroups, temporaryChats]);
 
   const combinedBookings = useMemo(() => {
     const map = new Map<string, CrowdBooking>();
@@ -1296,6 +1373,36 @@ function TonightAppShell() {
       setSelectedNetworkId(null);
       setSelectedCrewId(null);
       setNetworksSubTab('requests');
+    } else if (n.type === 'crowd_invite' || n.type === 'crowd_invite_accepted') {
+      const targetGroup = temporaryGroups.find((g) => g.id === n.relatedId);
+      if (!targetGroup || isTemporaryExpired(targetGroup)) {
+        setExpiredNotice('This 24-hour MY CROWD group has expired and is no longer active.');
+        triggerTemporaryExpirySweep();
+        return;
+      }
+      setExpiredNotice('');
+      setTab('networks');
+      setSelectedNetworkId(null);
+      setSelectedCrewId(null);
+      setNetworksSubTab('my_crowd');
+    } else if (
+      n.type === 'temp_chat_request' ||
+      n.type === 'temp_chat_accepted' ||
+      n.type === 'temp_chat_message'
+    ) {
+      const targetChat = temporaryChats.find((c) => c.id === n.relatedId);
+      if (!targetChat || isTemporaryExpired(targetChat)) {
+        setActiveTempChatId(null);
+        setExpiredNotice('This 24-hour conversation has expired and is no longer available.');
+        triggerTemporaryExpirySweep();
+        return;
+      }
+      setExpiredNotice('');
+      setTab('networks');
+      setSelectedNetworkId(null);
+      setSelectedCrewId(null);
+      setActiveTempChatId(targetChat.id);
+      setNetworksSubTab('chats');
     }
   };
 
@@ -1712,6 +1819,19 @@ function TonightAppShell() {
           </header>
 
           <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 lg:pb-8">
+            {expiredNotice && (
+              <div className="mb-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex items-center justify-between gap-3 text-xs text-amber-200">
+                <span>{expiredNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setExpiredNotice('')}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold cursor-pointer shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {tab === 'home' && (
               <HomeView
                 me={me}
@@ -1770,6 +1890,7 @@ function TonightAppShell() {
             {tab === 'networks' && (
               <NetworksView
                 me={me}
+                myPrivate={myPrivate}
                 users={users}
                 allUsersById={usersById}
                 networks={networks}
@@ -1786,6 +1907,11 @@ function TonightAppShell() {
                 crowdSubmissions={myCrowdSubmissions}
                 crowdBookings={combinedBookings}
                 bookingDisputes={myDisputes}
+                temporaryGroups={temporaryGroups}
+                temporaryChats={temporaryChats}
+                activeTempChatId={activeTempChatId}
+                onSelectTempChatId={setActiveTempChatId}
+                onExpiredTrigger={triggerTemporaryExpirySweep}
                 subTab={networksSubTab}
                 onSubTabChange={setNetworksSubTab}
                 selectedNetworkId={selectedNetworkId}
