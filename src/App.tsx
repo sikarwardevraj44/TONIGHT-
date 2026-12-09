@@ -208,15 +208,78 @@ function TonightAppShell() {
     };
   }, []);
 
+  // Subscribe to Firebase Auth state so the app transitions off the loading splash
+  useEffect(() => {
+    let settled = false;
+    const fallbackTimer = window.setTimeout(() => {
+      if (!settled) {
+        setAuthUser(auth.currentUser);
+        setAuthReady(true);
+      }
+    }, 4000);
+
+    const unsub = onAuthStateChanged(
+      auth,
+      (user) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        setAuthUser(user);
+        setAuthReady(true);
+        if (!user) {
+          setMe(null);
+          setMyPrivate(null);
+          setMyPhotos([]);
+          setMyAdminDoc(null);
+          setPromoterRecord(null);
+          setMyStaffRole(null);
+          setAdminSessionToken(null);
+          setHiddenAdminOpen(false);
+          setLoadedProfileUid(null);
+          setProfileLoadError('');
+          setProfileLoading(false);
+          setUsers([]);
+          setMyMatches([]);
+          setMySwipes([]);
+          setNotifications([]);
+          setNetworks([]);
+          setCrews([]);
+          setTemporaryGroups([]);
+          setTemporaryChats([]);
+          setMyGuestListRequests([]);
+          setMyCrowdSubmissions([]);
+          setMyCrowdBookings([]);
+          setOpenPoolBookings([]);
+          setMyEarnings([]);
+          setMyDisputes([]);
+          setMyStaffFeedbacks([]);
+        }
+      },
+      (err) => {
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        console.error('Firebase Auth state listener error:', err);
+        setAuthUser(auth.currentUser);
+        setAuthReady(true);
+      }
+    );
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, []);
+
+  const currentAuthUser = auth.currentUser || authUser;
+
   const isVerifiedAuth = Boolean(
-    authUser && (authUser.emailVerified || Boolean(authUser.phoneNumber))
+    currentAuthUser && (currentAuthUser.emailVerified || Boolean(currentAuthUser.phoneNumber))
   );
 
   const isBootstrappedAdmin = Boolean(
-    authUser &&
-      authUser.email &&
-      authUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-      authUser.emailVerified
+    currentAuthUser &&
+      currentAuthUser.email &&
+      currentAuthUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+      currentAuthUser.emailVerified
   );
 
   const handleLogoTrigger = useCallback(() => {
@@ -253,7 +316,7 @@ function TonightAppShell() {
 
   // Core user & real-time shell listeners (tightly scoped to minimize Firestore reads)
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (!authReady || !authUser || !isVerifiedAuth) return;
 
     const uid = authUser.uid;
     let active = true;
@@ -494,11 +557,11 @@ function TonightAppShell() {
       active = false;
       unsubs.forEach((u) => u());
     };
-  }, [authReady, authUser, authRefreshTick]);
+  }, [authReady, authUser, isVerifiedAuth, authRefreshTick]);
 
   // Tab-scoped live listeners (attached ONLY while the active tab requires those collections)
   useEffect(() => {
-    if (!authReady || !authUser) return;
+    if (!authReady || !authUser || !isVerifiedAuth) return;
     const uid = authUser.uid;
     const unsubs: (() => void)[] = [];
 
@@ -750,7 +813,7 @@ function TonightAppShell() {
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [authReady, authUser, tab, Boolean(me), authRefreshTick]);
+  }, [authReady, authUser, isVerifiedAuth, tab, Boolean(me), authRefreshTick]);
 
   // Scoped detail-view member listeners: load approved members ONLY for the actively viewed Network or Crew
   const activeDetailNetworkId = useMemo(() => {
@@ -763,7 +826,13 @@ function TonightAppShell() {
   }, [tab, selectedNetworkId, selectedCrewId, crews]);
 
   useEffect(() => {
-    if (!authReady || !authUser || tab !== 'networks' || (!activeDetailNetworkId && !selectedCrewId)) {
+    if (
+      !authReady ||
+      !authUser ||
+      !isVerifiedAuth ||
+      tab !== 'networks' ||
+      (!activeDetailNetworkId && !selectedCrewId)
+    ) {
       setDetailNetworkMembers([]);
       setDetailCrewMembers([]);
       return;
@@ -1459,14 +1528,17 @@ function TonightAppShell() {
       );
     }
 
-    // 2. Unauthenticated
-    if (!authUser) {
+    // 2. Unauthenticated or unverified email user
+    if (!authUser || !isVerifiedAuth) {
       return (
         <AuthScreen
-          unverifiedUser={null}
+          unverifiedUser={authUser && !isVerifiedAuth ? authUser : null}
           referralCode={referralInput}
           onReferralChange={setReferralInput}
-          onVerifiedRefresh={() => setAuthRefreshTick((t) => t + 1)}
+          onVerifiedRefresh={() => {
+            setAuthUser(auth.currentUser);
+            setAuthRefreshTick((t) => t + 1);
+          }}
           onLogoTrigger={handleLogoTrigger}
         />
       );
