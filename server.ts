@@ -7,6 +7,13 @@ import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import {
+  getGatewayStatusSummary,
+  ServerPaymentStore,
+  verifyRazorpayWebhookSignature,
+  type GatewayEnvConfig,
+} from './src/lib/serverPaymentStore';
+import { TONIGHT_PLATFORM_UPI } from './src/lib/paymentEngine';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -264,13 +271,404 @@ export function generateCryptoUniqueId(entityType: 'user' | 'network' | 'crew'):
   return fallbackCode;
 }
 
+function getGatewayEnv(): GatewayEnvConfig {
+  return {
+    razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+    razorpayKeySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+    razorpayWebhookSecret: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
+    tonightMerchantAccountId: (process.env.TONIGHT_MERCHANT_ACCOUNT_ID || '').trim(),
+    tonightSubscriptionUpi: (process.env.TONIGHT_SUBSCRIPTION_UPI || TONIGHT_PLATFORM_UPI).trim(),
+    isProd: IS_PROD,
+    signingSecret: SESSION_SIGNING_SECRET,
+  };
+}
+
+const paymentStore = new ServerPaymentStore({
+  signingSecret: SESSION_SIGNING_SECRET,
+  stateDir: path.resolve(process.cwd(), '.tonight-server'),
+});
+
+const slotLocks = new Map<string, Promise<void>>();
+async function withSlotMutex<T>(key: string, task: () => Promise<T> | T): Promise<T> {
+  const prev = slotLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  slotLocks.set(key, prev.then(() => current));
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (slotLocks.get(key) === current) {
+      slotLocks.delete(key);
+    }
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf-8');
+      },
+    })
+  );
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // TONIGHT PLUS Membership, Table Holds & Direct-to-Club Payment Gateway API
+  // -------------------------------------------------------------------------
+
+  app.get('/api/payments/gateway-status', (_req: Request, res: Response) => {
+    res.json(getGatewayStatusSummary(getGatewayEnv()));
+  });
+
+  app.post('/api/tables/holds/create', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required to hold a table slot.' });
+        return;
+      }
+      const clubId = typeof req.body?.clubId === 'string' ? req.body.clubId.trim() : '';
+      const tableCategoryId = typeof req.body?.tableCategoryId === 'string' ? req.body.tableCategoryId.trim() : '';
+      const bookingDate = typeof req.body?.bookingDate === 'string' ? req.body.bookingDate.trim() : '';
+      const timeSlot = typeof req.body?.timeSlot === 'string' ? req.body.timeSlot.trim() : '';
+      const totalUnitsPerSlot = Number(req.body?.totalUnitsPerSlot ?? 0);
+      const externalConfirmedCount = Number(req.body?.externalConfirmedCount ?? 0);
+      const holdDurationMinutes = Number(req.body?.holdDurationMinutes ?? 10);
+      const blockedDates = Array.isArray(req.body?.blockedDates) ? req.body.blockedDates.map(String) : [];
+      const blockedSlots = Array.isArray(req.body?.blockedSlots) ? req.body.blockedSlots.map(String) : [];
+
+      if (!clubId || !tableCategoryId || !bookingDate || !timeSlot) {
+        res.status(400).json({ error: 'clubId, tableCategoryId, bookingDate, and timeSlot are required.' });
+        return;
+      }
+
+      const result = await withSlotMutex(
+        `${clubId}:${tableCategoryId}:${bookingDate}:${timeSlot}`,
+        () =>
+          paymentStore.createHold({
+            clubId,
+            tableCategoryId,
+            bookingDate,
+            timeSlot,
+            userUid: identity.uid,
+            totalUnitsPerSlot,
+            blockedDates,
+            blockedSlots,
+            holdDurationMinutes,
+            externalConfirmedCount,
+          })
+      );
+
+      if (!result.ok || !result.hold) {
+        res.status(result.statusCode).json({ error: result.error || 'Could not reserve table hold.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        hold: result.hold,
+        availableUnitsAfter: result.availableUnitsAfter,
+      });
+    } catch (err) {
+      console.error('Error in POST /api/tables/holds/create:', err);
+      res.status(500).json({ error: 'Server failed to create table slot hold.' });
+    }
+  });
+
+  app.post('/api/tables/holds/release', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required.' });
+        return;
+      }
+      const holdId = typeof req.body?.holdId === 'string' ? req.body.holdId.trim() : '';
+      if (!holdId) {
+        res.status(400).json({ error: 'holdId is required.' });
+        return;
+      }
+      const released = paymentStore.releaseHold(holdId, identity.uid);
+      res.json({ ok: released });
+    } catch (err) {
+      console.error('Error in POST /api/tables/holds/release:', err);
+      res.status(500).json({ error: 'Failed to release hold.' });
+    }
+  });
+
+  app.post('/api/payments/subscription/create-order', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Sign in required to purchase TONIGHT PLUS.' });
+        return;
+      }
+      const amountInr = Number(req.body?.amountInr ?? 199);
+      const billingCycleDays = Number(req.body?.billingCycleDays ?? 30);
+      const firstMoveCredits = Number(req.body?.firstMoveCredits ?? 4);
+      const userName = typeof req.body?.userName === 'string' ? req.body.userName.slice(0, 80) : 'TONIGHT Member';
+      const userTonightId = typeof req.body?.userTonightId === 'string' ? req.body.userTonightId.slice(0, 24) : '';
+      const tonightSubscriptionUpi =
+        typeof req.body?.tonightSubscriptionUpi === 'string' && req.body.tonightSubscriptionUpi.trim()
+          ? req.body.tonightSubscriptionUpi.trim()
+          : undefined;
+
+      const env = getGatewayEnv();
+      const result = await paymentStore.createSubscriptionOrder(env, {
+        userUid: identity.uid,
+        userName,
+        userTonightId,
+        amountInr,
+        billingCycleDays,
+        firstMoveCredits,
+        tonightSubscriptionUpi,
+      });
+
+      if (!result.ok || !result.order) {
+        res.status(result.statusCode).json({ error: result.error || 'Subscription order creation failed.' });
+        return;
+      }
+
+      const gateway = getGatewayStatusSummary(env);
+      res.json({
+        ok: true,
+        order: result.order,
+        gatewayKeyId: gateway.razorpayKeyIdPublic,
+        sandboxEnabled: gateway.sandboxEnabled,
+      });
+    } catch (err) {
+      console.error('Error in POST /api/payments/subscription/create-order:', err);
+      res.status(500).json({ error: 'Server failed to initiate subscription checkout.' });
+    }
+  });
+
+  app.post('/api/payments/table-booking/create-order', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Sign in required to book a table.' });
+        return;
+      }
+      const holdId = typeof req.body?.holdId === 'string' ? req.body.holdId.trim() : '';
+      const clubId = typeof req.body?.clubId === 'string' ? req.body.clubId.trim() : '';
+      const clubName = typeof req.body?.clubName === 'string' ? req.body.clubName.trim() : '';
+      const tableCategoryId = typeof req.body?.tableCategoryId === 'string' ? req.body.tableCategoryId.trim() : '';
+      const bookingDate = typeof req.body?.bookingDate === 'string' ? req.body.bookingDate.trim() : '';
+      const timeSlot = typeof req.body?.timeSlot === 'string' ? req.body.timeSlot.trim() : '';
+      const guestCount = Number(req.body?.guestCount ?? 2);
+      const totalUnitsPerSlot = Number(req.body?.totalUnitsPerSlot ?? 1);
+      const blockedDates = Array.isArray(req.body?.blockedDates) ? req.body.blockedDates.map(String) : [];
+      const blockedSlots = Array.isArray(req.body?.blockedSlots) ? req.body.blockedSlots.map(String) : [];
+      const userName = typeof req.body?.userName === 'string' ? req.body.userName.slice(0, 80) : 'Guest';
+      const userTonightId = typeof req.body?.userTonightId === 'string' ? req.body.userTonightId.slice(0, 24) : '';
+      const pricingInput = req.body?.pricingInput || {};
+      const clubPaymentConfig = req.body?.clubPaymentConfig || {};
+
+      if (!holdId || !clubId || !tableCategoryId || !bookingDate || !timeSlot) {
+        res.status(400).json({ error: 'holdId, clubId, tableCategoryId, bookingDate, and timeSlot are required.' });
+        return;
+      }
+
+      const env = getGatewayEnv();
+      const result = await paymentStore.createTableBookingOrder(env, {
+        userUid: identity.uid,
+        userName,
+        userTonightId,
+        holdId,
+        clubId,
+        clubName,
+        tableCategoryId,
+        bookingDate,
+        timeSlot,
+        guestCount,
+        totalUnitsPerSlot,
+        blockedDates,
+        blockedSlots,
+        pricingInput,
+        clubPaymentConfig,
+      });
+
+      if (!result.ok || !result.order) {
+        res.status(result.statusCode).json({ error: result.error || 'Table payment order creation failed.' });
+        return;
+      }
+
+      const gateway = getGatewayStatusSummary(env);
+      res.json({
+        ok: true,
+        order: result.order,
+        priceBreakdown: result.priceBreakdown,
+        gatewayKeyId: gateway.razorpayKeyIdPublic,
+        sandboxEnabled: gateway.sandboxEnabled,
+      });
+    } catch (err) {
+      console.error('Error in POST /api/payments/table-booking/create-order:', err);
+      res.status(500).json({ error: 'Server failed to create club table checkout order.' });
+    }
+  });
+
+  app.post('/api/payments/verify', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required to verify payment.' });
+        return;
+      }
+      const gatewayOrderId = typeof req.body?.gatewayOrderId === 'string' ? req.body.gatewayOrderId.trim() : '';
+      if (!gatewayOrderId) {
+        res.status(400).json({ error: 'gatewayOrderId is required.' });
+        return;
+      }
+      const gatewayPaymentId = typeof req.body?.gatewayPaymentId === 'string' ? req.body.gatewayPaymentId.trim() : '';
+      const gatewaySignature = typeof req.body?.gatewaySignature === 'string' ? req.body.gatewaySignature.trim() : '';
+      const sandboxChallengeToken =
+        typeof req.body?.sandboxChallengeToken === 'string' ? req.body.sandboxChallengeToken.trim() : '';
+      const sandboxOutcome =
+        req.body?.sandboxOutcome === 'failed' || req.body?.sandboxOutcome === 'pending'
+          ? req.body.sandboxOutcome
+          : 'success';
+
+      const result = await withSlotMutex(`verify:${gatewayOrderId}`, () =>
+        paymentStore.verifyOrderPayment(getGatewayEnv(), {
+          userUid: identity.uid,
+          gatewayOrderId,
+          gatewayPaymentId,
+          gatewaySignature,
+          sandboxChallengeToken,
+          sandboxOutcome,
+        })
+      );
+
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error || 'Payment verification failed.', order: result.order });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        order: result.order,
+        idempotentReplay: Boolean(result.idempotentReplay),
+        refundRequired: Boolean(result.refundRequired),
+      });
+    } catch (err) {
+      console.error('Error in POST /api/payments/verify:', err);
+      res.status(500).json({ error: 'Server failed to verify payment.' });
+    }
+  });
+
+  app.post('/api/payments/razorpay/webhook', async (req: Request, res: Response) => {
+    try {
+      const env = getGatewayEnv();
+      const rawBody = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+      const sigHeader = String(req.headers['x-razorpay-signature'] || '');
+
+      if (!env.razorpayWebhookSecret) {
+        res.status(503).json({ error: 'RAZORPAY_WEBHOOK_SECRET is not configured on server.' });
+        return;
+      }
+      if (!verifyRazorpayWebhookSignature({ rawBody, signatureHeader: sigHeader, webhookSecret: env.razorpayWebhookSecret })) {
+        res.status(403).json({ error: 'Invalid Razorpay webhook signature.' });
+        return;
+      }
+
+      const event = typeof req.body?.event === 'string' ? req.body.event : '';
+      const eventId = String(req.headers['x-razorpay-event-id'] || req.body?.id || `${event}:${Date.now()}`);
+      const paymentEntity = req.body?.payload?.payment?.entity;
+      const refundEntity = req.body?.payload?.refund?.entity;
+      const orderId = String(paymentEntity?.order_id || refundEntity?.order_id || '');
+      const paymentId = String(paymentEntity?.id || refundEntity?.payment_id || '');
+
+      if (!orderId) {
+        res.json({ ok: true, ignored: true });
+        return;
+      }
+
+      if (event === 'payment.captured' || event === 'order.paid') {
+        const result = await withSlotMutex(`verify:${orderId}`, () =>
+          paymentStore.verifyOrderPayment(env, {
+            gatewayOrderId: orderId,
+            gatewayPaymentId: paymentId,
+            webhookEventId: eventId,
+            viaWebhook: true,
+          })
+        );
+        res.json({ ok: true, result });
+        return;
+      }
+
+      if (event === 'payment.failed') {
+        const result = paymentStore.verifyOrderPayment(env, {
+          gatewayOrderId: orderId,
+          gatewayPaymentId: paymentId,
+          sandboxOutcome: 'failed',
+          webhookEventId: eventId,
+          viaWebhook: false,
+        });
+        res.json({ ok: true, failedRecorded: true, status: result.order?.status });
+        return;
+      }
+
+      if (event === 'refund.processed') {
+        const order = paymentStore.markOrderRefunded(orderId, eventId);
+        res.json({ ok: true, order });
+        return;
+      }
+
+      res.json({ ok: true, event });
+    } catch (err) {
+      console.error('Error in POST /api/payments/razorpay/webhook:', err);
+      res.status(500).json({ error: 'Webhook processing failed.' });
+    }
+  });
+
+  app.get('/api/payments/reconcile', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required.' });
+        return;
+      }
+      const includeAll =
+        req.query.scope === 'admin' &&
+        (identity.email || '').toLowerCase() === OWNER_ADMIN_EMAIL;
+      const orders = includeAll ? paymentStore.getAllOrders() : paymentStore.getUserOrders(identity.uid);
+      res.json({ ok: true, orders });
+    } catch (err) {
+      console.error('Error in GET /api/payments/reconcile:', err);
+      res.status(500).json({ error: 'Failed to reconcile payment state.' });
+    }
+  });
+
+  app.post('/api/payments/tables/release-slot', async (req: Request, res: Response) => {
+    try {
+      const { identity, reason } = await resolveFirebaseBearerIdentity(req);
+      if (!identity) {
+        res.status(401).json({ error: reason || 'Authentication required.' });
+        return;
+      }
+      const bookingId = typeof req.body?.bookingId === 'string' ? req.body.bookingId.trim() : '';
+      const nextStatus =
+        req.body?.nextStatus === 'refunded' || req.body?.nextStatus === 'refund_pending'
+          ? req.body.nextStatus
+          : 'cancelled';
+      if (bookingId) {
+        paymentStore.releaseSlotOnCancelOrRefund(bookingId, nextStatus);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Error in POST /api/payments/tables/release-slot:', err);
+      res.status(500).json({ error: 'Failed to update slot ledger.' });
+    }
   });
 
   app.post('/api/ids/mint', async (req: Request, res: Response) => {

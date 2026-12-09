@@ -2,6 +2,8 @@ export const TONIGHT_LOGO_IMAGE = '/assets/tonight_t_logo.png';
 export const HERO_FALLBACK_IMAGE = '/src/assets/images/tonight_club_hero_1795971820942.jpg';
 export const AUTH_BACKDROP_IMAGE = '/src/assets/images/tonight_auth_backdrop_1795963833240.jpg';
 export const CLUB_DEFAULT_IMAGE = '/src/assets/images/tonight_club_default_1795963834694.jpg';
+export const VIP_TABLE_DEFAULT_IMAGE = '/src/assets/images/tonight_vip_table_lounge_1796845916903.jpg';
+export const TONIGHT_PLUS_BG_IMAGE = '/src/assets/images/tonight_plus_lounge_vip_1796845918164.jpg';
 
 /**
  * Validates that an image URL uses a strictly safe scheme (no javascript:, data:text/html, etc.).

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type {
   Club,
+  FirstMoveRequest,
   FollowRecord,
   TemporaryChatMessage,
   TemporaryChatThread,
@@ -34,6 +35,11 @@ import { db } from '../lib/firebase';
 import { getSafeImageSrc } from '../lib/imageUtils';
 import { resolveEntityByCode } from '../lib/networkService';
 import { blockUserAccount, submitSafetyReport } from '../lib/nightlifeService';
+import {
+  blockOrReportFirstMoveRequest,
+  ignoreFirstMoveRequest,
+  replyToFirstMoveRequest,
+} from '../lib/premiumService';
 import {
   CoordinatorDirectoryEntry,
   fetchEligibleCoordinators,
@@ -62,6 +68,7 @@ interface TempChatsPanelProps {
   blockedUids: Set<string>;
   clubs: Club[];
   chats: TemporaryChatThread[];
+  firstMoveRequests?: FirstMoveRequest[];
   activeChatId: string | null;
   onSelectChatId: (chatId: string | null) => void;
   onExpiredTrigger?: () => void;
@@ -76,6 +83,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
   blockedUids,
   clubs,
   chats,
+  firstMoveRequests = [],
   activeChatId,
   onSelectChatId,
   onExpiredTrigger,
@@ -91,6 +99,7 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
 
   const [messages, setMessages] = useState<TemporaryChatMessage[]>([]);
   const [draftText, setDraftText] = useState('');
+  const [firstMoveReplyDraft, setFirstMoveReplyDraft] = useState('');
   const [sending, setSending] = useState(false);
 
   const [whatsappInput, setWhatsappInput] = useState('');
@@ -665,9 +674,11 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                         ? `MY CROWD · ${thread.acceptedMemberCount} confirmed`
                         : thread.kind === 'promoter'
                           ? `PROMOTER${thread.selectedClubName ? ` · ${thread.selectedClubName}` : ''}`
-                          : thread.kind === 'direct_id'
-                            ? `ID REQUEST · ${thread.status.toUpperCase()}`
-                            : 'FRIEND · 24H'}
+                          : thread.kind === 'first_move'
+                            ? `FIRST MOVE · ${thread.status === 'accepted' ? '24H UNLOCKED' : thread.status.toUpperCase()}`
+                            : thread.kind === 'direct_id'
+                              ? `ID REQUEST · ${thread.status.toUpperCase()}`
+                              : 'FRIEND · 24H'}
                     </p>
                     {isIncomingPending ? (
                       <p className="text-[11px] text-[#FACC15] font-semibold">
@@ -893,7 +904,86 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                   )}
 
                   {/* Request Acceptance / Pending / Declined States */}
-                  {isIncomingPending ? (
+                  {isIncomingPending && activeThread.kind === 'first_move' ? (
+                    (() => {
+                      const fmReq =
+                        firstMoveRequests.find((r) => r.id === activeThread.firstMoveRequestId) ||
+                        firstMoveRequests.find((r) => r.chatId === activeThread.id);
+                      return (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-4">
+                          <p className="text-xs font-bold uppercase tracking-wider text-[#FACC15]">
+                            FIRST MOVE INTRO FROM {info.name}
+                          </p>
+                          <p className="max-w-sm rounded-2xl bg-[#07050C] border border-[#FACC15]/30 p-3.5 text-sm text-white">
+                            “{fmReq?.introMessage || activeThread.firstMoveIntroText}”
+                          </p>
+                          <p className="text-xs text-zinc-400 max-w-sm">
+                            Full 24-hour conversation unlocks only when you send a reply. Personal phone numbers stay private.
+                          </p>
+                          {fmReq && (
+                            <div className="w-full max-w-sm space-y-2.5">
+                              <input
+                                value={firstMoveReplyDraft}
+                                onChange={(e) => setFirstMoveReplyDraft(e.target.value)}
+                                placeholder="Write a reply to unlock 24h chat..."
+                                className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#07050C] border border-white/10 text-xs text-white"
+                              />
+                              <div className="flex items-center justify-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `fm_rep_${fmReq.id}` || !firstMoveReplyDraft.trim()}
+                                  onClick={async () => {
+                                    setBusyKey(`fm_rep_${fmReq.id}`);
+                                    setErrorMsg('');
+                                    try {
+                                      await replyToFirstMoveRequest({
+                                        me,
+                                        req: fmReq,
+                                        replyText: firstMoveReplyDraft,
+                                      });
+                                      setFirstMoveReplyDraft('');
+                                      setStatusMsg(`Unlocked 24h First Move chat with ${info.name}.`);
+                                    } catch (err) {
+                                      setErrorMsg(
+                                        err instanceof Error ? err.message : 'Unable to reply.'
+                                      );
+                                    } finally {
+                                      setBusyKey(null);
+                                    }
+                                  }}
+                                  className="min-h-[42px] px-4 rounded-xl bg-emerald-500 text-black font-bold text-xs cursor-pointer disabled:opacity-45"
+                                >
+                                  Reply &amp; Unlock 24h Chat
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyKey === `fm_ign_${fmReq.id}`}
+                                  onClick={() => ignoreFirstMoveRequest(me, fmReq)}
+                                  className="min-h-[42px] px-4 rounded-xl bg-white/10 text-zinc-200 text-xs font-semibold cursor-pointer"
+                                >
+                                  Ignore
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    blockOrReportFirstMoveRequest({
+                                      me,
+                                      req: fmReq,
+                                      mode: 'block',
+                                      blockedUserIds: myPrivate?.blockedUserIds || [],
+                                    })
+                                  }
+                                  className="min-h-[42px] px-3 rounded-xl bg-rose-500/15 text-rose-200 text-xs font-semibold cursor-pointer"
+                                >
+                                  Block
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : isIncomingPending ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-4">
                       <p className="text-sm font-bold text-white">
                         {info.name} wants to message you
@@ -950,9 +1040,14 @@ export const TempChatsPanel: React.FC<TempChatsPanelProps> = ({
                   ) : isOutgoingPending ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2">
                       <Clock className="w-7 h-7 text-[#FACC15]" />
-                      <p className="text-sm font-bold text-white">Message Request Sent</p>
+                      <p className="text-sm font-bold text-white">
+                        {activeThread.kind === 'first_move'
+                          ? 'First Move Intro Sent'
+                          : 'Message Request Sent'}
+                      </p>
                       <p className="text-xs text-zinc-400 max-w-sm">
-                        Waiting for {info.name} to accept your request. Chat opens automatically once accepted.
+                        Waiting for {info.name} to{' '}
+                        {activeThread.kind === 'first_move' ? 'reply (unlocks 24h chat)' : 'accept your request'}. Follow-ups are blocked until then.
                       </p>
                     </div>
                   ) : isDeclined ? (

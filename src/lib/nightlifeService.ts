@@ -458,38 +458,109 @@ export async function deleteAccountData(uid: string, photos: UserPhoto[]): Promi
   }
 }
 
+export interface AdvancedDiscoveryFilters {
+  minAge?: number;
+  maxAge?: number;
+  gender?: 'ALL' | GenderOption;
+  musicGenre?: string;
+  nightlifeStatus?: 'ALL' | NightlifeStatus;
+  cityOverride?: string;
+  sameClubOnly?: boolean;
+  verifiedOnly?: boolean;
+}
+
+export function isDiscoveryGenderCompatible(
+  viewerGender: string | undefined,
+  candidateGender: string | undefined
+): boolean {
+  const viewer = (viewerGender || '').trim().toLowerCase();
+  const candidate = (candidateGender || '').trim().toLowerCase();
+  if (viewer === 'man') return candidate === 'woman';
+  if (viewer === 'woman') return candidate === 'man';
+  return candidate !== 'man' && candidate !== 'woman';
+}
+
 export function rankDiscoveryProfiles(
   me: UserProfile,
   myPrivate: UserPrivate | null,
   allUsers: UserProfile[],
   mySwipes: Swipe[],
-  existingMatches: MatchRecord[]
+  existingMatches: MatchRecord[],
+  options?: {
+    incomingLikeUids?: Set<string>;
+    filters?: AdvancedDiscoveryFilters;
+    isPlusActive?: boolean;
+  }
 ): UserProfile[] {
   const blocked = new Set(myPrivate?.blockedUserIds || []);
   const swipedUids = new Set(mySwipes.map((s) => s.toUid));
   const matchedUids = new Set(
     existingMatches.flatMap((m) => m.participants).filter((id) => id !== me.uid)
   );
+  const incomingLikes = options?.incomingLikeUids || new Set<string>();
+  const filters = options?.isPlusActive ? options?.filters : undefined;
+  const nowMs = Date.now();
 
   const eligible = allUsers.filter((u) => {
     if (u.uid === me.uid) return false;
     if (u.accountStatus !== 'active') return false;
     if (!u.discoverable) return false;
+    if (!isDiscoveryGenderCompatible(me.gender, u.gender)) return false;
     if (blocked.has(u.uid)) return false;
     if (swipedUids.has(u.uid)) return false;
     if (matchedUids.has(u.uid)) return false;
+    // Incognito users only appear to profiles they already liked
+    if (u.incognitoMode && !incomingLikes.has(u.uid)) return false;
+
+    if (filters) {
+      if (filters.minAge && u.age < filters.minAge) return false;
+      if (filters.maxAge && u.age > filters.maxAge) return false;
+      if (filters.gender && filters.gender !== 'ALL' && u.gender !== filters.gender) return false;
+      if (
+        filters.musicGenre &&
+        filters.musicGenre !== 'ALL' &&
+        !u.musicPreferences.some((g) => g.toLowerCase() === filters.musicGenre?.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        filters.nightlifeStatus &&
+        filters.nightlifeStatus !== 'ALL' &&
+        u.nightlifeStatus !== filters.nightlifeStatus
+      ) {
+        return false;
+      }
+      if (
+        filters.cityOverride &&
+        filters.cityOverride.trim() &&
+        u.city.trim().toLowerCase() !== filters.cityOverride.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      if (filters.sameClubOnly && me.selectedClubId && u.selectedClubId !== me.selectedClubId) {
+        return false;
+      }
+      if (filters.verifiedOnly && !u.isVerified) return false;
+    }
+
     return true;
   });
 
-  const myCity = me.city.trim().toLowerCase();
+  const targetCity =
+    options?.isPlusActive && me.travelCity?.trim()
+      ? me.travelCity.trim().toLowerCase()
+      : me.city.trim().toLowerCase();
   const myGenres = new Set(me.musicPreferences.map((g) => g.toLowerCase()));
 
   const score = (u: UserProfile): number => {
     let total = 0;
+    if (u.spotlightExpiresAt && u.spotlightExpiresAt.toMillis() > nowMs) {
+      total += 2500;
+    }
     if (me.selectedClubId && u.selectedClubId && u.selectedClubId === me.selectedClubId) {
       total += 1000;
     }
-    if (myCity && u.city.trim().toLowerCase() === myCity) {
+    if (targetCity && u.city.trim().toLowerCase() === targetCity) {
       total += 300;
     }
     if (u.nightlifeVibe === me.nightlifeVibe) {

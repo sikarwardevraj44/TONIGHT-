@@ -41,6 +41,11 @@ export interface UserProfile {
   followingCount?: number;
   referralCode: string;
   referredByCode: string;
+  subscriptionTier?: 'free' | 'plus';
+  incognitoMode?: boolean;
+  travelCity?: string;
+  spotlightExpiresAt?: Timestamp | null;
+  spotlightLastUsedAt?: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -100,6 +105,10 @@ export interface Club {
   promoterCode: string;
   benefits: string[];
   activePromotion: string;
+  operatingDays?: string[];
+  facilities?: string[];
+  cancellationPolicy?: string;
+  ownerStaffUids?: string[];
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -228,7 +237,11 @@ export type NotificationType =
   | 'crowd_invite_accepted'
   | 'temp_chat_request'
   | 'temp_chat_accepted'
-  | 'temp_chat_message';
+  | 'temp_chat_message'
+  | 'table_booking'
+  | 'subscription'
+  | 'first_move'
+  | 'refund';
 
 export interface AppNotification {
   id: string;
@@ -965,7 +978,7 @@ export interface TemporaryCrowdGroup {
   updatedAt: Timestamp;
 }
 
-export type TemporaryChatKind = 'my_crowd_group' | 'promoter' | 'friend' | 'direct_id';
+export type TemporaryChatKind = 'my_crowd_group' | 'promoter' | 'friend' | 'direct_id' | 'first_move';
 export type TemporaryChatStatus = 'pending' | 'accepted' | 'declined' | 'expired';
 
 export interface TemporaryChatThread {
@@ -993,6 +1006,8 @@ export interface TemporaryChatThread {
   assignmentStatus: string;
   sharedWhatsapp: string;
   whatsappSharedByUid: string;
+  firstMoveRequestId?: string;
+  firstMoveIntroText?: string;
   status: TemporaryChatStatus;
   messageCount: number;
   lastSenderUid: string;
@@ -1014,3 +1029,321 @@ export interface TemporaryChatMessage {
   messageType: 'text' | 'system' | 'whatsapp_share';
   createdAt: Timestamp;
 }
+
+// ============================================================================
+// TONIGHT PLUS MEMBERSHIP, FIRST MOVE, DIRECT-TO-CLUB PAYMENTS & TABLE BOOKINGS
+// ============================================================================
+
+export type MembershipTierId = 'free' | 'plus';
+export type SubscriptionStatus = 'active' | 'cancelled' | 'expired' | 'pending' | 'revoked';
+
+export interface MembershipPlanConfig {
+  id: string; // 'global'
+  plusName: string;
+  freeName: string;
+  plusPriceInr: number;
+  billingCycleDays: number;
+  freeDailyLikeLimit: number;
+  plusDailyLikeLimit: number; // 0 or high number for unlimited
+  plusFirstMoveCredits: number;
+  spotlightCooldownDays: number;
+  spotlightDurationHours: number;
+  checkoutHoldMinutes: number;
+  plusEnabled: boolean;
+  firstMoveEnabled: boolean;
+  seeLikesEnabled: boolean;
+  advancedFiltersEnabled: boolean;
+  rewindEnabled: boolean;
+  incognitoEnabled: boolean;
+  travelModeEnabled: boolean;
+  spotlightEnabled: boolean;
+  tonightSubscriptionUpi: string; // Default: 7456891265@pthdfc
+  tonightMerchantName: string;
+  tonightMerchantAccountId: string;
+  tonightMerchantVerified: boolean;
+  tonightKycStatus: 'pending_kyc' | 'verified' | 'sandbox_only';
+  updatedByUid: string;
+  updatedAt: Timestamp;
+}
+
+export const TONIGHT_SUBSCRIPTION_UPI_DEFAULT = '7456891265@pthdfc';
+
+export const DEFAULT_MEMBERSHIP_PLAN_CONFIG: Omit<MembershipPlanConfig, 'updatedAt'> = {
+  id: 'global',
+  plusName: 'TONIGHT PLUS',
+  freeName: 'TONIGHT FREE',
+  plusPriceInr: 199,
+  billingCycleDays: 30,
+  freeDailyLikeLimit: 15,
+  plusDailyLikeLimit: 999999,
+  plusFirstMoveCredits: 4,
+  spotlightCooldownDays: 7,
+  spotlightDurationHours: 24,
+  checkoutHoldMinutes: 10,
+  plusEnabled: true,
+  firstMoveEnabled: true,
+  seeLikesEnabled: true,
+  advancedFiltersEnabled: true,
+  rewindEnabled: true,
+  incognitoEnabled: true,
+  travelModeEnabled: true,
+  spotlightEnabled: true,
+  tonightSubscriptionUpi: TONIGHT_SUBSCRIPTION_UPI_DEFAULT,
+  tonightMerchantName: 'TONIGHT Technologies',
+  tonightMerchantAccountId: '',
+  tonightMerchantVerified: false,
+  tonightKycStatus: 'pending_kyc',
+  updatedByUid: 'system',
+};
+
+export interface UserSubscription {
+  uid: string;
+  userTonightId: string;
+  userName: string;
+  planId: MembershipTierId;
+  status: SubscriptionStatus;
+  amountInr: number;
+  autoRenew: boolean;
+  currentPeriodStartMs: number;
+  currentPeriodEndMs: number;
+  firstMoveCreditsRemaining: number;
+  firstMoveCreditsGranted: number;
+  lastPaymentTxId: string;
+  gatewayReference: string;
+  paymentDestinationUpi: string;
+  serverEntToken: string;
+  manualGrantReason: string;
+  grantedByUid: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type FirstMoveStatus = 'pending' | 'replied' | 'ignored' | 'blocked' | 'reported' | 'expired';
+
+export interface FirstMoveRequest {
+  id: string;
+  senderUid: string;
+  senderTonightId: string;
+  senderName: string;
+  senderPhotoUrl: string;
+  recipientUid: string;
+  recipientTonightId: string;
+  recipientName: string;
+  recipientPhotoUrl: string;
+  introMessage: string;
+  chatId: string;
+  creditCost: number;
+  status: FirstMoveStatus;
+  replyMessage: string;
+  repliedAtMs: number;
+  chatExpiresAtMs: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface FirstMoveCreditLedgerEntry {
+  id: string;
+  uid: string;
+  action: 'grant_cycle' | 'spend_intro' | 'admin_adjust' | 'cycle_reset';
+  delta: number;
+  balanceAfter: number;
+  relatedId: string;
+  reason: string;
+  actorUid: string;
+  createdAt: Timestamp;
+}
+
+export interface ClubPaymentConfig {
+  clubId: string;
+  clubName: string;
+  merchantDisplayName: string;
+  upiId: string;
+  gatewayProvider: 'razorpay_route' | 'razorpay_direct' | 'manual_disabled';
+  gatewayAccountId: string; // e.g. Razorpay Route acc_...
+  settlementBankLabel: string;
+  settlementStatus: 'unverified' | 'pending_kyc' | 'verified' | 'suspended';
+  verificationStatus: 'unverified' | 'pending_kyc' | 'verified' | 'suspended';
+  isActive: boolean;
+  verifiedByUid: string;
+  verifiedNote: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type TableCategoryType = 'vip' | 'booth' | 'dancefloor' | 'rooftop' | 'private_lounge' | 'cabana';
+export type TablePricingModel = 'fixed_price' | 'minimum_spend' | 'cover_charge' | 'refundable_deposit';
+
+export interface TableCategory {
+  id: string;
+  clubId: string;
+  clubName: string;
+  name: string;
+  categoryType: TableCategoryType;
+  description: string;
+  images: string[];
+  minGuests: number;
+  maxGuests: number;
+  pricingModel: TablePricingModel;
+  fixedPriceInr: number;
+  minimumSpendInr: number;
+  coverChargeInr: number;
+  depositInr: number;
+  convenienceFeeInr: number;
+  taxPercent: number;
+  fbInclusions: string[];
+  facilities: string[];
+  bookingDurationHours: number;
+  availableDays: string[]; // ['Fri', 'Sat', 'Sun', ...]
+  timeSlots: string[]; // ['21:00', '22:30', '00:00']
+  totalUnitsPerSlot: number;
+  blockedDates: string[]; // ['2026-12-31']
+  blockedSlots: string[]; // ['2026-12-31|22:30']
+  cancellationPolicy: string;
+  refundPolicy: string;
+  isActive: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type TableHoldStatus = 'active' | 'converted' | 'expired' | 'released';
+
+export interface TableHold {
+  id: string;
+  clubId: string;
+  tableCategoryId: string;
+  bookingDate: string; // YYYY-MM-DD
+  timeSlot: string;
+  userUid: string;
+  status: TableHoldStatus;
+  serverHoldToken: string;
+  expiresAtMs: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type TableBookingStatus =
+  | 'pending_payment'
+  | 'payment_processing'
+  | 'payment_successful'
+  | 'confirmed'
+  | 'failed'
+  | 'cancelled'
+  | 'refund_pending'
+  | 'refunded'
+  | 'completed';
+
+export interface TableBookingStatusEntry {
+  status: TableBookingStatus;
+  actorUid: string;
+  actorRole: string;
+  note: string;
+  atIso: string;
+}
+
+export interface TableBookingPriceBreakdown {
+  pricingModel: TablePricingModel;
+  payableNowInr: number;
+  baseTableAmountInr: number;
+  minimumSpendInr: number;
+  coverChargeInr: number;
+  depositInr: number;
+  convenienceFeeInr: number;
+  taxInr: number;
+  balanceAtVenueInr: number;
+}
+
+export interface TableBooking {
+  id: string;
+  bookingCode: string; // TBL-XXXXXX
+  clubId: string;
+  clubName: string;
+  clubCity: string;
+  tableCategoryId: string;
+  tableName: string;
+  categoryType: TableCategoryType;
+  bookingDate: string; // YYYY-MM-DD
+  timeSlot: string;
+  guestCount: number;
+  customerUid: string;
+  customerTonightId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  specialRequests: string;
+  holdId: string;
+  status: TableBookingStatus;
+  paymentStatus: 'pending' | 'processing' | 'paid' | 'failed' | 'refund_pending' | 'refunded';
+  paymentTxId: string;
+  gatewayOrderId: string;
+  gatewayPaymentId: string;
+  paymentDestinationLabel: string;
+  paymentDestinationUpi: string;
+  paymentDestinationAccountId: string;
+  priceBreakdown: TableBookingPriceBreakdown;
+  amountPaidInr: number;
+  inventoryException: boolean;
+  inventoryExceptionReason: string;
+  isNewAdminHighlight: boolean;
+  cancellationReason: string;
+  cancelledByUid: string;
+  refundStatus: 'none' | 'requested' | 'processing' | 'refunded' | 'rejected';
+  refundAmountInr: number;
+  serverBookingProof: string;
+  statusHistory: TableBookingStatusEntry[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export type PaymentPurpose = 'tonight_plus_subscription' | 'club_table_booking';
+export type PaymentTxStatus = 'created' | 'processing' | 'paid' | 'failed' | 'refund_pending' | 'refunded';
+
+export interface PaymentTransaction {
+  id: string;
+  purpose: PaymentPurpose;
+  userUid: string;
+  userName: string;
+  userTonightId: string;
+  clubId: string; // empty for TONIGHT PLUS
+  clubName: string;
+  relatedEntityId: string; // uid for subscription OR bookingId for table
+  relatedCode: string; // TBL-XXXXXX or PLUS
+  amountInr: number;
+  currency: 'INR';
+  destinationScope: 'tonight_platform' | 'club_merchant';
+  destinationLabel: string;
+  destinationUpi: string;
+  destinationAccountId: string;
+  gatewayMode: 'razorpay_live' | 'razorpay_test' | 'dev_sandbox';
+  gatewayOrderId: string;
+  gatewayPaymentId: string;
+  gatewaySignature: string;
+  webhookEventId: string;
+  status: PaymentTxStatus;
+  failureReason: string;
+  serverVerificationProof: string;
+  participantUids: string[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface TableRefundRecord {
+  id: string;
+  bookingId: string;
+  bookingCode: string;
+  clubId: string;
+  clubName: string;
+  customerUid: string;
+  customerName: string;
+  paymentTxId: string;
+  gatewayPaymentId: string;
+  amountInr: number;
+  reason: string;
+  triggerType: 'user_cancellation' | 'admin_cancellation' | 'late_payment_collision' | 'dispute';
+  status: 'pending' | 'processing' | 'refunded' | 'rejected';
+  gatewayRefundId: string;
+  processedByUid: string;
+  adminNote: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+

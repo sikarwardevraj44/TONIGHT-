@@ -6,8 +6,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  CreditCard,
+  Crown,
   Disc3,
   Edit3,
+  EyeOff,
   Flame,
   Globe,
   Headphones,
@@ -17,6 +20,7 @@ import {
   MapPin,
   Music,
   Pencil,
+  Plane,
   QrCode,
   Shield,
   ShieldAlert,
@@ -38,19 +42,25 @@ import {
   CrewMode,
   CrowdBooking,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_MEMBERSHIP_PLAN_CONFIG,
   FollowRecord,
   GenderOption,
   MUSIC_GENRE_OPTIONS,
+  MembershipPlanConfig,
   NIGHTLIFE_VIBE_OPTIONS,
   Network,
   NetworkMember,
   NightlifeStatus,
+  PaymentTransaction,
   PromoterRole,
   StaffFeedback,
   StaffRole,
+  TableBooking,
+  TableCategory,
   UserPhoto,
   UserPrivate,
   UserProfile,
+  UserSubscription,
 } from '../types';
 import { auth } from '../lib/firebase';
 import { CLUB_DEFAULT_IMAGE, compressImageFile, getSafeImageSrc } from '../lib/imageUtils';
@@ -66,6 +76,12 @@ import {
   uploadUserPhoto,
 } from '../lib/nightlifeService';
 import { fetchUserFollowersAndFollowing } from '../lib/networkService';
+import {
+  activateWeeklySpotlight,
+  isSubscriptionPlusActive,
+  updatePlusPrivacyOrTravel,
+} from '../lib/premiumService';
+import { requestCustomerTableCancellation } from '../lib/tableBookingService';
 import { QrShareModal } from './QrShareModal';
 import { OpsEarningsPanel } from './OpsEarningsPanel';
 
@@ -89,10 +105,17 @@ interface ProfileViewProps {
   staffFeedbacks?: StaffFeedback[];
   bookingDisputes?: BookingDispute[];
   settings: AppSettings | null;
+  planConfig?: MembershipPlanConfig;
+  mySubscription?: UserSubscription | null;
+  myTableBookings?: TableBooking[];
+  myPaymentTransactions?: PaymentTransaction[];
+  tableCategories?: TableCategory[];
   onNavigate: (tab: AppTab) => void;
   onOpenNetwork?: (network: Network) => void;
   onOpenCrew?: (crew: Crew) => void;
   onOpenUser?: (user: UserProfile) => void;
+  onOpenPlusModal?: () => void;
+  onOpenBookTable?: (clubId?: string) => void;
 }
 
 const GENRE_THEME_ICONS = [Disc3, Headphones, Sparkles, Flame, Zap, Music];
@@ -117,16 +140,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   staffFeedbacks = [],
   bookingDisputes = [],
   settings,
+  planConfig = DEFAULT_MEMBERSHIP_PLAN_CONFIG as MembershipPlanConfig,
+  mySubscription = null,
+  myTableBookings = [],
+  myPaymentTransactions = [],
+  tableCategories = [],
   onNavigate,
   onOpenNetwork,
   onOpenCrew,
   onOpenUser,
+  onOpenPlusModal,
+  onOpenBookTable,
 }) => {
   const minAge = settings?.minAge || DEFAULT_APP_SETTINGS.minAge;
   const auraEnabled = settings?.features?.auraScoreEnabled ?? true;
   const referralsEnabled = settings?.features?.referralsEnabled ?? true;
+  const isPlus = isSubscriptionPlusActive(mySubscription);
 
-  const [section, setSection] = useState<'overview' | 'photos' | 'earnings' | 'edit' | 'settings'>('overview');
+  const [section, setSection] = useState<'overview' | 'tables' | 'photos' | 'earnings' | 'edit' | 'settings'>('overview');
+  const [travelDraft, setTravelDraft] = useState(me.travelCity || '');
+  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+  const [cancelReasonDraft, setCancelReasonDraft] = useState('');
+  const [tableBusyId, setTableBusyId] = useState<string | null>(null);
   const [heroPhotoIdx, setHeroPhotoIdx] = useState(0);
   const [copiedId, setCopiedId] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -380,6 +415,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'tables', label: `Tables (${myTableBookings.length})` },
               { id: 'earnings', label: 'Ops & Earnings' },
               { id: 'photos', label: 'Photos' },
               { id: 'edit', label: 'Edit Profile' },
@@ -685,8 +721,119 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </div>
 
-          {/* Right Column: Destination, Networks & Crews, Status, Session & Verification */}
+          {/* Right Column: Membership, Destination, Networks & Crews, Status, Session & Verification */}
           <div className="lg:col-span-5 space-y-5">
+            {/* TONIGHT MEMBERSHIP & PLUS PERKS */}
+            {onOpenPlusModal && (
+              <div className="rounded-3xl bg-gradient-to-br from-[#19112A] via-[#100D18] to-[#1A1308] border border-[#FACC15]/35 p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#FACC15] flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>{isPlus ? 'TONIGHT PLUS ACTIVE' : 'TONIGHT FREE'}</span>
+                    </p>
+                    <h3 className="text-lg font-display font-bold text-white mt-0.5">
+                      {isPlus
+                        ? `${mySubscription?.firstMoveCreditsRemaining ?? 0} First Move Credits Left`
+                        : `Upgrade to PLUS · ₹${planConfig.plusPriceInr}/mo`}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenPlusModal}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-xs shrink-0 cursor-pointer"
+                  >
+                    {isPlus ? 'Manage Plan' : 'Upgrade'}
+                  </button>
+                </div>
+
+                {/* Incognito, Travel City & Weekly Spotlight Controls */}
+                <div className="space-y-2.5 pt-2 border-t border-white/10 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-zinc-200">
+                      <EyeOff className="w-3.5 h-3.5 text-violet-300" />
+                      <span>Incognito Mode (Only likes see you)</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isPlus
+                          ? updatePlusPrivacyOrTravel(me, { incognitoMode: !me.incognitoMode })
+                          : onOpenPlusModal()
+                      }
+                      className={`min-h-[30px] px-3 rounded-lg font-bold text-[11px] cursor-pointer ${
+                        isPlus && me.incognitoMode
+                          ? 'bg-violet-600 text-white'
+                          : 'bg-white/10 text-zinc-300'
+                      }`}
+                    >
+                      {!isPlus ? 'PLUS' : me.incognitoMode ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-zinc-200">
+                      <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" />
+                      <span>Weekly Spotlight</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isPlus) {
+                          onOpenPlusModal();
+                          return;
+                        }
+                        setErrorMsg('');
+                        setFeedback('');
+                        try {
+                          await activateWeeklySpotlight(me, planConfig);
+                          setFeedback('Weekly Spotlight activated for 24 hours!');
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Unable to activate Spotlight.');
+                        }
+                      }}
+                      className="min-h-[30px] px-3 rounded-lg bg-violet-600/25 border border-violet-400/40 text-violet-200 font-bold text-[11px] cursor-pointer"
+                    >
+                      {!isPlus
+                        ? 'PLUS'
+                        : me.spotlightExpiresAt && me.spotlightExpiresAt.toMillis() > Date.now()
+                          ? 'Boosted'
+                          : 'Boost Now'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <Plane className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <input
+                      value={travelDraft}
+                      onChange={(e) => setTravelDraft(e.target.value)}
+                      placeholder={isPlus ? 'Travel City (e.g. Mumbai)' : 'Travel Mode requires PLUS'}
+                      disabled={!isPlus}
+                      className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#07050C] border border-white/10 text-xs text-white disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isPlus) {
+                          onOpenPlusModal();
+                          return;
+                        }
+                        await updatePlusPrivacyOrTravel(me, { travelCity: travelDraft.trim() });
+                        setFeedback(
+                          travelDraft.trim()
+                            ? `Travel Mode city set to ${travelDraft.trim()}.`
+                            : 'Travel Mode cleared.'
+                        );
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      {isPlus ? 'Set' : 'Unlock'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* MY TONIGHT DESTINATION */}
             <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 space-y-4">
               <p className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -716,14 +863,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </p>
               )}
 
-              <button
-                type="button"
-                onClick={() => onNavigate('clubs')}
-                className="w-full min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>{currentClub ? 'Change Destination' : 'Select Destination'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('clubs')}
+                  className="flex-1 min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{currentClub ? 'Change Club' : 'Select Club'}</span>
+                </button>
+                {onOpenBookTable && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenBookTable(currentClub?.id)}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold cursor-pointer"
+                  >
+                    Book Table
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* MY NETWORKS & CREWS SUMMARY */}
@@ -1335,6 +1493,192 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'tables' && (
+        <div className="space-y-5">
+          <div className="rounded-3xl bg-[#100D18] border border-violet-500/20 p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-display font-bold text-white">
+                My Table Bookings &amp; Payments
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Direct-to-club reservations, price breakdown, live status timeline, and club policy refunds.
+              </p>
+            </div>
+            {onOpenBookTable && (
+              <button
+                type="button"
+                onClick={() => onOpenBookTable(me.selectedClubId || undefined)}
+                className="min-h-[42px] px-4 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold cursor-pointer"
+              >
+                Book New Table
+              </button>
+            )}
+          </div>
+
+          {myTableBookings.length === 0 ? (
+            <div className="rounded-3xl bg-[#100D18] border border-white/10 p-8 text-center text-xs text-zinc-400">
+              You have not reserved any club tables yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {myTableBookings.map((bk) => {
+                const expanded = expandedBookingId === bk.id;
+                const linkedTable = tableCategories.find((t) => t.id === bk.tableCategoryId);
+                return (
+                  <div
+                    key={bk.id}
+                    className="rounded-3xl bg-[#100D18] border border-white/10 p-5 space-y-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="font-mono-tabular font-bold text-[#FACC15]">
+                          {bk.bookingCode} · {bk.status.replace(/_/g, ' ').toUpperCase()}
+                        </p>
+                        <h3 className="text-base font-display font-bold text-white mt-0.5">
+                          {bk.clubName} — {bk.tableName}
+                        </h3>
+                        <p className="text-zinc-400">
+                          {bk.bookingDate} · {bk.timeSlot} · {bk.guestCount} guests
+                        </p>
+                      </div>
+                      <div className="text-right space-y-1">
+                        <p className="text-base font-mono-tabular font-bold text-white">
+                          ₹{bk.amountPaidInr}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedBookingId(expanded ? null : bk.id)
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          {expanded ? 'Hide Details' : 'View Breakdown & Policy'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="pt-3 border-t border-white/10 space-y-3">
+                        <div className="grid sm:grid-cols-2 gap-3">
+                          <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3.5 space-y-1">
+                            <p className="text-zinc-400 uppercase text-[10px] font-bold">
+                              Payment Settlement
+                            </p>
+                            <p className="text-emerald-300 font-semibold">
+                              Direct to {bk.paymentDestinationLabel} ({bk.paymentDestinationUpi})
+                            </p>
+                            <p className="text-zinc-400 font-mono-tabular">
+                              Payment Ref: {bk.gatewayPaymentId || bk.paymentTxId}
+                            </p>
+                            <p className="text-zinc-300">
+                              Base ₹{bk.priceBreakdown?.baseTableAmountInr ?? bk.amountPaidInr} + Fee ₹
+                              {bk.priceBreakdown?.convenienceFeeInr ?? 0} + Tax ₹
+                              {bk.priceBreakdown?.taxInr ?? 0}
+                            </p>
+                          </div>
+
+                          <div className="rounded-2xl bg-[#07050C] border border-white/10 p-3.5 space-y-1">
+                            <p className="text-zinc-400 uppercase text-[10px] font-bold">
+                              Status Timeline
+                            </p>
+                            {(bk.statusHistory || []).map((st, idx) => (
+                              <p key={idx} className="text-zinc-300">
+                                <strong className="text-white">{st.status}:</strong> {st.note}
+                              </p>
+                            ))}
+                          </div>
+                        </div>
+
+                        {['confirmed', 'payment_successful'].includes(bk.status) && (
+                          <div className="rounded-2xl bg-[#07050C] border border-rose-500/25 p-3.5 flex flex-col sm:flex-row sm:items-center gap-2">
+                            <input
+                              value={cancelReasonDraft}
+                              onChange={(e) => setCancelReasonDraft(e.target.value)}
+                              placeholder="Optional cancellation reason..."
+                              className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#100D18] border border-white/10 text-xs text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={tableBusyId === bk.id}
+                              onClick={async () => {
+                                setTableBusyId(bk.id);
+                                setErrorMsg('');
+                                setFeedback('');
+                                try {
+                                  const res = await requestCustomerTableCancellation({
+                                    me,
+                                    booking: bk,
+                                    table: linkedTable,
+                                    reason: cancelReasonDraft,
+                                  });
+                                  setFeedback(
+                                    `Booking ${bk.bookingCode} cancelled. ${res.summary} (₹${res.refundAmountInr})`
+                                  );
+                                  setCancelReasonDraft('');
+                                } catch (err) {
+                                  setErrorMsg(
+                                    err instanceof Error ? err.message : 'Cancellation failed.'
+                                  );
+                                } finally {
+                                  setTableBusyId(null);
+                                }
+                              }}
+                              className="min-h-[38px] px-4 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-xs cursor-pointer"
+                            >
+                              {tableBusyId === bk.id
+                                ? 'Cancelling...'
+                                : 'Cancel Booking / Request Refund'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Complete User Payment Ledger */}
+          <div className="rounded-3xl bg-[#100D18] border border-white/10 p-5 space-y-3">
+            <p className="text-xs font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4 text-violet-400" />
+              <span>Payment Transactions ({myPaymentTransactions.length})</span>
+            </p>
+            {myPaymentTransactions.length === 0 ? (
+              <p className="text-xs text-zinc-500">No verified payments recorded yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {myPaymentTransactions.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="rounded-2xl bg-[#07050C] border border-white/10 px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">
+                        {tx.purpose === 'tonight_plus_subscription'
+                          ? 'TONIGHT PLUS Subscription'
+                          : `Club Table · ${tx.clubName || tx.relatedCode}`}
+                      </p>
+                      <p className="text-[11px] font-mono-tabular text-zinc-400 truncate">
+                        To {tx.destinationLabel} ({tx.destinationUpi}) ·{' '}
+                        {tx.gatewayPaymentId || tx.gatewayOrderId}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-mono-tabular font-bold text-[#FACC15]">
+                        ₹{tx.amountInr}
+                      </p>
+                      <p className="text-[10px] uppercase text-emerald-300">{tx.status}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

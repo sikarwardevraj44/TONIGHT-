@@ -92,6 +92,7 @@ interface NetworksViewProps {
   bookingDisputes?: BookingDispute[];
   temporaryGroups: TemporaryCrowdGroup[];
   temporaryChats: TemporaryChatThread[];
+  firstMoveRequests?: import('../types').FirstMoveRequest[];
   activeTempChatId: string | null;
   onSelectTempChatId: (chatId: string | null) => void;
   onExpiredTrigger?: () => void;
@@ -127,6 +128,7 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
   crowdBookings = [],
   temporaryGroups,
   temporaryChats,
+  firstMoveRequests = [],
   activeTempChatId,
   onSelectTempChatId,
   onExpiredTrigger,
@@ -1288,6 +1290,7 @@ export const NetworksView: React.FC<NetworksViewProps> = ({
           blockedUids={blockedUids}
           clubs={clubs}
           chats={temporaryChats}
+          firstMoveRequests={firstMoveRequests}
           activeChatId={activeTempChatId}
           onSelectChatId={onSelectTempChatId}
           onExpiredTrigger={onExpiredTrigger}

@@ -50,27 +50,36 @@ import {
   Club,
   ClubEnergyStatus,
   ClubEvent,
+  ClubPaymentConfig,
   Crew,
   CrewMember,
   CrowdBooking,
   CrowdSubmission,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_MEMBERSHIP_PLAN_CONFIG,
+  FirstMoveCreditLedgerEntry,
   FollowRecord,
   GuestListRequest,
   GuestListStatus,
   JoinRequest,
   MUSIC_GENRE_OPTIONS,
   MatchRecord,
+  MembershipPlanConfig,
   Network,
   NetworkMember,
+  PaymentTransaction,
   PromoterRole,
   ReferralRecord,
   SafetyReport,
   StaffFeedback,
   StaffRole,
+  TableBooking,
+  TableCategory,
+  TableRefundRecord,
   UserBlockRecord,
   UserPrivate,
   UserProfile,
+  UserSubscription,
 } from '../types';
 import { CLUB_DEFAULT_IMAGE, compressImageFile, getSafeImageSrc } from '../lib/imageUtils';
 import {
@@ -110,6 +119,10 @@ import {
 import { syncCoordinatorDirectoryFromPromoter } from '../lib/businessService';
 import { AdminBusinessPanels, AdminBusinessSectionId } from './AdminBusinessPanels';
 import { AdminNetworkPromotersPanel } from './AdminNetworkPromotersPanel';
+import {
+  AdminTableAndFinancePanels,
+  AdminTableFinanceSectionId,
+} from './AdminTableAndFinancePanels';
 
 interface AdminPortalViewProps {
   me: UserProfile;
@@ -145,6 +158,14 @@ interface AdminPortalViewProps {
   staffFeedbacks?: StaffFeedback[];
   assignmentHistory?: AssignmentHistoryRecord[];
   businessAuditLogs?: BusinessAuditLog[];
+  membershipPlanConfig?: MembershipPlanConfig;
+  userSubscriptions?: UserSubscription[];
+  clubPaymentConfigs?: ClubPaymentConfig[];
+  tableCategories?: TableCategory[];
+  tableBookings?: TableBooking[];
+  paymentTransactions?: PaymentTransaction[];
+  tableRefunds?: TableRefundRecord[];
+  firstMoveLedger?: FirstMoveCreditLedgerEntry[];
   settings: AppSettings | null;
   onRequestPasscodeUnlock: () => void;
   onOpenScanner?: () => void;
@@ -152,6 +173,9 @@ interface AdminPortalViewProps {
 
 type AdminSection =
   | 'dashboard'
+  | 'table_bookings'
+  | 'club_tables_payment'
+  | 'memberships_finance'
   | 'crowd_ops'
   | 'staff_scanner'
   | 'settlements'
@@ -202,6 +226,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   staffFeedbacks = [],
   assignmentHistory = [],
   businessAuditLogs = [],
+  membershipPlanConfig,
+  userSubscriptions = [],
+  clubPaymentConfigs = [],
+  tableCategories = [],
+  tableBookings = [],
+  paymentTransactions = [],
+  tableRefunds = [],
+  firstMoveLedger = [],
   settings,
   onRequestPasscodeUnlock,
   onOpenScanner,
@@ -642,8 +674,21 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         (r) => r.promoterUid === me.uid || r.referralCode === promoterRecord?.referralCode
       );
 
+  const newTableBookingsCount = tableBookings.filter((b) => b.isNewAdminHighlight).length;
+  const resolvedMembershipPlan = membershipPlanConfig || ({
+    ...DEFAULT_MEMBERSHIP_PLAN_CONFIG,
+    updatedAt: me.updatedAt,
+  } as MembershipPlanConfig);
+
   const navItems: { id: AdminSection; label: string; allowed: boolean }[] = [
     { id: 'dashboard', label: 'Dashboard', allowed: isAdmin },
+    {
+      id: 'table_bookings',
+      label: newTableBookingsCount > 0 ? `Table Bookings (${newTableBookingsCount})` : 'Table Bookings',
+      allowed: isAdmin,
+    },
+    { id: 'club_tables_payment', label: 'Club Tables & UPI', allowed: isAdmin },
+    { id: 'memberships_finance', label: 'PLUS & Finance', allowed: isAdmin },
     { id: 'crowd_ops', label: 'Crowd Ops', allowed: isAdmin },
     { id: 'staff_scanner', label: 'Gate & Staff', allowed: isAdmin },
     { id: 'settlements', label: 'Settlements', allowed: isAdmin },
@@ -3831,6 +3876,33 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             assignmentHistory={assignmentHistory}
             businessAuditLogs={businessAuditLogs}
             onOpenScanner={onOpenScanner}
+            onStatus={(m) => {
+              setErrorMsg('');
+              setStatusMsg(m);
+            }}
+            onError={(m) => {
+              if (m) setStatusMsg('');
+              setErrorMsg(m);
+            }}
+          />
+        )}
+      {(section === 'table_bookings' ||
+        section === 'club_tables_payment' ||
+        section === 'memberships_finance') &&
+        isAdmin && (
+          <AdminTableAndFinancePanels
+            section={section as AdminTableFinanceSectionId}
+            me={me}
+            users={users}
+            clubs={clubs}
+            membershipPlanConfig={resolvedMembershipPlan}
+            userSubscriptions={userSubscriptions}
+            clubPaymentConfigs={clubPaymentConfigs}
+            tableCategories={tableCategories}
+            tableBookings={tableBookings}
+            paymentTransactions={paymentTransactions}
+            tableRefunds={tableRefunds}
+            firstMoveLedger={firstMoveLedger}
             onStatus={(m) => {
               setErrorMsg('');
               setStatusMsg(m);

@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Ban,
   CheckCircle2,
   Clock,
   ExternalLink,
   Flag,
+  Heart,
   MapPin,
+  MessageSquarePlus,
   QrCode,
+  Send,
   Ticket,
   X,
 } from 'lucide-react';
@@ -17,8 +21,10 @@ import {
   ClubEvent,
   CrowdBooking,
   DEFAULT_APP_SETTINGS,
+  FirstMoveRequest,
   GuestListRequest,
   MatchRecord,
+  Swipe,
   UserProfile,
 } from '../types';
 import { CLUB_DEFAULT_IMAGE, getSafeImageSrc } from '../lib/imageUtils';
@@ -30,6 +36,11 @@ import {
   selectMatchClub,
   submitSafetyReport,
 } from '../lib/nightlifeService';
+import {
+  blockOrReportFirstMoveRequest,
+  ignoreFirstMoveRequest,
+  replyToFirstMoveRequest,
+} from '../lib/premiumService';
 import { promoteMatchToCrowdBooking } from '../lib/businessService';
 import { BookingQRPassModal } from './BookingQRPassModal';
 
@@ -44,6 +55,12 @@ interface MatchesViewProps {
   guestListRequests: GuestListRequest[];
   notifications: AppNotification[];
   settings: AppSettings | null;
+  isPlusUser?: boolean;
+  firstMoveRequests?: FirstMoveRequest[];
+  incomingLikes?: Swipe[];
+  blockedUids?: Set<string>;
+  onOpenPlusModal?: () => void;
+  onOpenFirstMoveChat?: (chatId: string) => void;
 }
 
 function formatCountdown(msRemaining: number): string {
@@ -66,6 +83,12 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   guestListRequests,
   notifications,
   settings,
+  isPlusUser = false,
+  firstMoveRequests = [],
+  incomingLikes = [],
+  blockedUids = new Set<string>(),
+  onOpenPlusModal,
+  onOpenFirstMoveChat,
 }) => {
   const [nowMs, setNowMs] = useState(Date.now());
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
@@ -77,6 +100,9 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
   const [reportMatch, setReportMatch] = useState<MatchRecord | null>(null);
   const [reportReason, setReportReason] = useState('No-show or misleading plans');
   const [reportDone, setReportDone] = useState(false);
+  const [fmReplyDrafts, setFmReplyDrafts] = useState<Record<string, string>>({});
+  const [fmBusyId, setFmBusyId] = useState<string | null>(null);
+  const [fmMsg, setFmMsg] = useState('');
 
   const matchDurationHours = settings?.matchDurationHours || DEFAULT_APP_SETTINGS.matchDurationHours;
   const whatsappNumber = settings?.whatsappNumber || DEFAULT_APP_SETTINGS.whatsappNumber;
@@ -159,6 +185,180 @@ export const MatchesView: React.FC<MatchesViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* FIRST MOVE REQUESTS + SEE WHO LIKED YOU */}
+      {(firstMoveRequests.length > 0 || incomingLikes.length > 0) && (
+        <div className="space-y-4">
+          {incomingLikes.length > 0 && !isPlusUser && onOpenPlusModal && (
+            <div className="rounded-2xl bg-[#100D18] border border-rose-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs">
+                <Heart className="w-4 h-4 text-rose-400 shrink-0" />
+                <span className="text-zinc-200">
+                  <strong>{incomingLikes.length}</strong> member{incomingLikes.length === 1 ? '' : 's'} liked your profile tonight. Unlock See Who Liked You with TONIGHT PLUS.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPlusModal}
+                className="min-h-[36px] px-4 rounded-xl bg-[#FACC15] text-black text-xs font-bold shrink-0 cursor-pointer"
+              >
+                See Who Liked You
+              </button>
+            </div>
+          )}
+
+          {firstMoveRequests.filter((r) => !blockedUids.has(r.senderUid) && !blockedUids.has(r.recipientUid)).length > 0 && (
+            <div className="rounded-3xl bg-[#100D18] border border-[#FACC15]/30 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#FACC15] flex items-center gap-1.5">
+                  <MessageSquarePlus className="w-4 h-4" />
+                  <span>FIRST MOVE · Priority Intros</span>
+                </p>
+                {fmMsg && <span className="text-[11px] text-emerald-300">{fmMsg}</span>}
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-3">
+                {firstMoveRequests
+                  .filter(
+                    (r) =>
+                      !blockedUids.has(r.senderUid) &&
+                      !blockedUids.has(r.recipientUid) &&
+                      (r.status === 'pending' ||
+                        (r.status === 'replied' && r.chatExpiresAtMs > nowMs))
+                  )
+                  .map((req) => {
+                    const isIncoming = req.recipientUid === me.uid;
+                    const peerName = isIncoming ? req.senderName : req.recipientName;
+                    const peerId = isIncoming ? req.senderTonightId : req.recipientTonightId;
+                    const draft = fmReplyDrafts[req.id] || '';
+                    return (
+                      <div
+                        key={req.id}
+                        className="rounded-2xl bg-[#07050C] border border-white/10 p-4 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold text-white truncate">
+                            {isIncoming ? `From ${peerName}` : `Sent to ${peerName}`}{' '}
+                            {peerId && (
+                              <span className="font-mono-tabular text-zinc-400">({peerId})</span>
+                            )}
+                          </p>
+                          <span className="text-[10px] font-mono-tabular uppercase text-[#FACC15]">
+                            {req.status === 'replied'
+                              ? `UNLOCKED · ${formatCountdown(Math.max(0, req.chatExpiresAtMs - nowMs))}`
+                              : req.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <p className="text-zinc-200 leading-relaxed bg-white/5 rounded-xl p-2.5">
+                          “{req.introMessage}”
+                        </p>
+
+                        {req.status === 'pending' && isIncoming && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex gap-2">
+                              <input
+                                value={draft}
+                                onChange={(e) =>
+                                  setFmReplyDrafts((prev) => ({
+                                    ...prev,
+                                    [req.id]: e.target.value,
+                                  }))
+                                }
+                                maxLength={300}
+                                placeholder="Write reply to unlock 24h chat..."
+                                className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#100D18] border border-white/10 text-xs text-white"
+                              />
+                              <button
+                                type="button"
+                                disabled={fmBusyId === req.id || !draft.trim()}
+                                onClick={async () => {
+                                  setFmBusyId(req.id);
+                                  setFmMsg('');
+                                  try {
+                                    await replyToFirstMoveRequest({
+                                      me,
+                                      req,
+                                      replyText: draft,
+                                    });
+                                    setFmMsg(`24h chat unlocked with ${peerName}!`);
+                                  } finally {
+                                    setFmBusyId(null);
+                                  }
+                                }}
+                                className="min-h-[38px] px-3 rounded-xl bg-emerald-500 text-black font-bold text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>Reply</span>
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={fmBusyId === req.id}
+                                onClick={() => ignoreFirstMoveRequest(me, req)}
+                                className="px-3 py-1.5 rounded-lg bg-white/5 text-zinc-300 text-[11px] cursor-pointer"
+                              >
+                                Ignore
+                              </button>
+                              <button
+                                type="button"
+                                disabled={fmBusyId === req.id}
+                                onClick={() =>
+                                  blockOrReportFirstMoveRequest({
+                                    me,
+                                    req,
+                                    mode: 'block',
+                                    blockedUserIds: Array.from(blockedUids),
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Block</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={fmBusyId === req.id}
+                                onClick={() =>
+                                  blockOrReportFirstMoveRequest({
+                                    me,
+                                    req,
+                                    mode: 'report',
+                                    blockedUserIds: Array.from(blockedUids),
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <Flag className="w-3 h-3" />
+                                <span>Report</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {req.status === 'pending' && !isIncoming && (
+                          <p className="text-[11px] text-zinc-400">
+                            Waiting for {peerName} to reply. Unsolicited follow-ups stay disabled until they accept.
+                          </p>
+                        )}
+
+                        {req.status === 'replied' && onOpenFirstMoveChat && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenFirstMoveChat(req.chatId)}
+                            className="w-full min-h-[38px] rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs cursor-pointer"
+                          >
+                            Open 24h Unlocked Chat
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Matches Grid */}
       {!showArchived ? (

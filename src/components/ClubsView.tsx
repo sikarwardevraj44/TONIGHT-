@@ -32,6 +32,7 @@ interface ClubsViewProps {
   settings: AppSettings | null;
   onSelectClub: (club: Club) => Promise<void>;
   onBack?: () => void;
+  onOpenBookTable?: (clubId: string) => void;
 }
 
 export const ClubsView: React.FC<ClubsViewProps> = ({
@@ -41,6 +42,7 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
   settings,
   onSelectClub,
   onBack,
+  onOpenBookTable,
 }) => {
   const activeClubs = clubs.filter((c) => c.isActive);
   const todayStr = getLocalDateStr();
@@ -370,7 +372,7 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="px-5 pb-5 flex items-center gap-2">
+                <div className="px-5 pb-5 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={selectingId === club.id}
@@ -387,9 +389,18 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
                         ? 'Syncing...'
                         : isSelected
                           ? 'Selected Destination'
-                          : 'Select as Destination'}
+                          : 'Select Destination'}
                     </span>
                   </button>
+                  {onOpenBookTable && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenBookTable(club.id)}
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black text-xs font-bold cursor-pointer"
+                    >
+                      Book Table
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setInspectClub(club)}
@@ -525,18 +536,33 @@ export const ClubsView: React.FC<ClubsViewProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={async () => {
-                  await handleSelect(inspectClub);
-                  setInspectClub(null);
-                }}
-                className="w-full min-h-[48px] rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm cursor-pointer"
-              >
-                {me.selectedClubId === inspectClub.id
-                  ? 'Currently Selected Destination'
-                  : `Select ${inspectClub.name} for Tonight`}
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSelect(inspectClub);
+                    setInspectClub(null);
+                  }}
+                  className="flex-1 min-h-[48px] rounded-2xl bg-violet-600 hover:bg-violet-500 text-white font-semibold text-sm cursor-pointer"
+                >
+                  {me.selectedClubId === inspectClub.id
+                    ? 'Currently Selected Destination'
+                    : `Select ${inspectClub.name} for Tonight`}
+                </button>
+                {onOpenBookTable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cid = inspectClub.id;
+                      setInspectClub(null);
+                      onOpenBookTable(cid);
+                    }}
+                    className="min-h-[48px] px-5 rounded-2xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-bold text-sm cursor-pointer"
+                  >
+                    Book a Table
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

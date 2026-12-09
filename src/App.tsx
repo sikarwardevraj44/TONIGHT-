@@ -25,29 +25,40 @@ import {
   BusinessAuditLog,
   Club,
   ClubEvent,
+  ClubPaymentConfig,
   Crew,
   CrewMember,
   CrowdBooking,
   CrowdSubmission,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_MEMBERSHIP_PLAN_CONFIG,
+  FirstMoveCreditLedgerEntry,
+  FirstMoveRequest,
   FollowRecord,
   GuestListRequest,
   JoinRequest,
   MatchRecord,
+  MembershipPlanConfig,
   Network,
   NetworkMember,
+  PaymentTransaction,
   PromoterRole,
   ReferralRecord,
   SafetyReport,
   StaffFeedback,
   StaffRole,
   Swipe,
+  TableBooking,
+  TableCategory,
+  TableHold,
+  TableRefundRecord,
   TemporaryChatThread,
   TemporaryCrowdGroup,
   UserBlockRecord,
   UserPhoto,
   UserPrivate,
   UserProfile,
+  UserSubscription,
 } from './types';
 import {
   auth,
@@ -64,10 +75,16 @@ import {
 } from './lib/firebase';
 import { getSafeImageSrc, TONIGHT_LOGO_IMAGE } from './lib/imageUtils';
 import {
+  AdvancedDiscoveryFilters,
   expireStaleMatches,
+  isDiscoveryGenderCompatible,
   rankDiscoveryProfiles,
   updateUserDestination,
 } from './lib/nightlifeService';
+import {
+  isSubscriptionPlusActive,
+  reconcileUserSubscriptionsAndPayments,
+} from './lib/premiumService';
 import {
   buildBlockedUidSet,
   DeepLinkTarget,
@@ -95,6 +112,8 @@ import { AdminPortalView } from './components/AdminPortalView';
 import { HiddenAdminModal } from './components/HiddenAdminModal';
 import { StaffScannerView } from './components/StaffScannerView';
 import { UserProfileModal } from './components/UserProfileModal';
+import { TonightPlusModal } from './components/TonightPlusModal';
+import { BookTableModal } from './components/BookTableModal';
 
 function TonightAppShell() {
   const [authReady, setAuthReady] = useState(false);
@@ -196,6 +215,33 @@ function TonightAppShell() {
   const [temporaryGroups, setTemporaryGroups] = useState<TemporaryCrowdGroup[]>([]);
   const [temporaryChats, setTemporaryChats] = useState<TemporaryChatThread[]>([]);
 
+  // TONIGHT PLUS Membership, First Move, Direct-to-Club Payments & Table Bookings
+  const [membershipPlanConfig, setMembershipPlanConfig] = useState<MembershipPlanConfig>(() => ({
+    ...DEFAULT_MEMBERSHIP_PLAN_CONFIG,
+    updatedAt: Timestamp.now(),
+  }));
+  const [mySubscription, setMySubscription] = useState<UserSubscription | null>(null);
+  const [firstMoveRequests, setFirstMoveRequests] = useState<FirstMoveRequest[]>([]);
+  const [incomingLikes, setIncomingLikes] = useState<Swipe[]>([]);
+  const [clubPaymentConfigs, setClubPaymentConfigs] = useState<ClubPaymentConfig[]>([]);
+  const [tableCategories, setTableCategories] = useState<TableCategory[]>([]);
+  const [tableHolds, setTableHolds] = useState<TableHold[]>([]);
+  const [myTableBookings, setMyTableBookings] = useState<TableBooking[]>([]);
+  const [myPaymentTransactions, setMyPaymentTransactions] = useState<PaymentTransaction[]>([]);
+
+  // Admin Table & Financial State (mounted ONLY when Admin OS is open)
+  const [adminUserSubscriptions, setAdminUserSubscriptions] = useState<UserSubscription[]>([]);
+  const [adminTableBookings, setAdminTableBookings] = useState<TableBooking[]>([]);
+  const [adminPaymentTransactions, setAdminPaymentTransactions] = useState<PaymentTransaction[]>([]);
+  const [adminTableRefunds, setAdminTableRefunds] = useState<TableRefundRecord[]>([]);
+  const [adminFirstMoveLedger, setAdminFirstMoveLedger] = useState<FirstMoveCreditLedgerEntry[]>([]);
+
+  // Modals & PLUS Discovery Filters
+  const [plusModalOpen, setPlusModalOpen] = useState(false);
+  const [bookTableModalOpen, setBookTableModalOpen] = useState(false);
+  const [bookTableInitialClubId, setBookTableInitialClubId] = useState<string | null>(null);
+  const [advancedFilters, setAdvancedFilters] = useState<AdvancedDiscoveryFilters>({});
+
   // Boot connection check, quota status listener & timer cleanup
   useEffect(() => {
     void testConnection();
@@ -252,6 +298,11 @@ function TonightAppShell() {
           setMyEarnings([]);
           setMyDisputes([]);
           setMyStaffFeedbacks([]);
+          setMySubscription(null);
+          setFirstMoveRequests([]);
+          setIncomingLikes([]);
+          setMyTableBookings([]);
+          setMyPaymentTransactions([]);
         }
       },
       (err) => {
@@ -517,6 +568,101 @@ function TonightAppShell() {
       )
     );
 
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'membershipPlans', 'global'),
+        (snap) => {
+          if (snap.exists()) {
+            setMembershipPlanConfig(snap.data() as MembershipPlanConfig);
+          }
+        },
+        () => {}
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'userSubscriptions', uid),
+        (snap) => {
+          setMySubscription(snap.exists() ? (snap.data() as UserSubscription) : null);
+        },
+        () => setMySubscription(null)
+      )
+    );
+
+    const fmBuckets: Record<'sent' | 'recv', FirstMoveRequest[]> = { sent: [], recv: [] };
+    const flushFirstMove = () => {
+      const merged = new Map<string, FirstMoveRequest>();
+      [...fmBuckets.sent, ...fmBuckets.recv].forEach((r) => merged.set(r.id, r));
+      setFirstMoveRequests(
+        Array.from(merged.values()).sort(
+          (a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)
+        )
+      );
+    };
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'firstMoveRequests'), where('senderUid', '==', uid), limit(30)),
+        (snap) => {
+          fmBuckets.sent = snap.docs.map((d) => d.data() as FirstMoveRequest);
+          flushFirstMove();
+        },
+        (err) => handleListenerError(err, OperationType.LIST, 'firstMoveRequests/sent')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'firstMoveRequests'), where('recipientUid', '==', uid), limit(30)),
+        (snap) => {
+          fmBuckets.recv = snap.docs.map((d) => d.data() as FirstMoveRequest);
+          flushFirstMove();
+        },
+        (err) => handleListenerError(err, OperationType.LIST, 'firstMoveRequests/recv')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'clubPaymentConfigs'), limit(60)),
+        (snap) => setClubPaymentConfigs(snap.docs.map((d) => d.data() as ClubPaymentConfig)),
+        (err) => handleListenerError(err, OperationType.LIST, 'clubPaymentConfigs')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'tableCategories'), limit(120)),
+        (snap) => setTableCategories(snap.docs.map((d) => d.data() as TableCategory)),
+        (err) => handleListenerError(err, OperationType.LIST, 'tableCategories')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'tableBookings'), where('customerUid', '==', uid), limit(40)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as TableBooking)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyTableBookings(list);
+        },
+        (err) => handleListenerError(err, OperationType.LIST, 'tableBookings/mine')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'paymentTransactions'), where('userUid', '==', uid), limit(50)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as PaymentTransaction)
+            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+          setMyPaymentTransactions(list);
+        },
+        (err) => handleListenerError(err, OperationType.LIST, 'paymentTransactions/mine')
+      )
+    );
+
     // One-time session fetches for semi-static discovery feeds (saves continuous live-listener read units)
     void (async () => {
       try {
@@ -580,12 +726,32 @@ function TonightAppShell() {
       );
     }
 
-    if (tab === 'swipe') {
+    if (tab === 'swipe' || tab === 'matches') {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'swipes'), where('fromUid', '==', uid), limit(120)),
           (snap) => setMySwipes(snap.docs.map((d) => d.data() as Swipe)),
           (err) => handleListenerError(err, OperationType.LIST, 'swipes')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'swipes'), where('toUid', '==', uid), limit(120)),
+          (snap) =>
+            setIncomingLikes(
+              snap.docs.map((d) => d.data() as Swipe).filter((s) => s.direction === 'like')
+            ),
+          (err) => handleListenerError(err, OperationType.LIST, 'swipes/incoming')
+        )
+      );
+    }
+
+    if (bookTableModalOpen || tab === 'home') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'tableHolds'), where('status', '==', 'active'), limit(80)),
+          (snap) => setTableHolds(snap.docs.map((d) => d.data() as TableHold)),
+          (err) => handleListenerError(err, OperationType.LIST, 'tableHolds/active')
         )
       );
     }
@@ -813,7 +979,13 @@ function TonightAppShell() {
     }
 
     return () => unsubs.forEach((u) => u());
-  }, [authReady, authUser, isVerifiedAuth, tab, Boolean(me), authRefreshTick]);
+  }, [authReady, authUser, isVerifiedAuth, tab, Boolean(me), authRefreshTick, bookTableModalOpen]);
+
+  // Background check for TONIGHT PLUS expiry downgrade & server payment reconciliation
+  useEffect(() => {
+    if (!me) return;
+    void reconcileUserSubscriptionsAndPayments(me, mySubscription, membershipPlanConfig);
+  }, [me?.uid, mySubscription?.status, mySubscription?.currentPeriodEndMs]);
 
   // Scoped detail-view member listeners: load approved members ONLY for the actively viewed Network or Crew
   const activeDetailNetworkId = useMemo(() => {
@@ -1140,6 +1312,61 @@ function TonightAppShell() {
           (err) => handleListenerError(err, OperationType.LIST, 'businessAuditLogs/admin')
         )
       );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'userSubscriptions'), limit(120)),
+          (snap) => setAdminUserSubscriptions(snap.docs.map((d) => d.data() as UserSubscription)),
+          (err) => handleListenerError(err, OperationType.LIST, 'userSubscriptions/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'tableBookings'), limit(120)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as TableBooking)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminTableBookings(list);
+          },
+          (err) => handleListenerError(err, OperationType.LIST, 'tableBookings/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'paymentTransactions'), limit(150)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as PaymentTransaction)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminPaymentTransactions(list);
+          },
+          (err) => handleListenerError(err, OperationType.LIST, 'paymentTransactions/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'tableRefunds'), limit(100)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as TableRefundRecord)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminTableRefunds(list);
+          },
+          (err) => handleListenerError(err, OperationType.LIST, 'tableRefunds/admin')
+        )
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'firstMoveLedger'), limit(100)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => d.data() as FirstMoveCreditLedgerEntry)
+              .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+            setAdminFirstMoveLedger(list);
+          },
+          (err) => handleListenerError(err, OperationType.LIST, 'firstMoveLedger/admin')
+        )
+      );
     } else if (isPromoter) {
       unsubs.push(
         onSnapshot(
@@ -1339,10 +1566,10 @@ function TonightAppShell() {
     [myMatches, nowMs]
   );
 
-  const recommendations = useMemo(() => {
-    if (!me) return [];
-    return rankDiscoveryProfiles(me, myPrivate, users, mySwipes, activeMatches);
-  }, [me, myPrivate, users, mySwipes, activeMatches]);
+  const isPlusUser = useMemo(
+    () => isSubscriptionPlusActive(mySubscription, nowMs),
+    [mySubscription, nowMs]
+  );
 
   const usersById = useMemo(() => {
     const map: Record<string, UserProfile> = {};
@@ -1352,6 +1579,28 @@ function TonightAppShell() {
     if (me) map[me.uid] = me;
     return map;
   }, [users, me]);
+
+  const compatibleIncomingLikes = useMemo(() => {
+    if (!me) return [];
+    return incomingLikes.filter((s) => {
+      const sender = usersById[s.fromUid];
+      return Boolean(sender) && isDiscoveryGenderCompatible(me.gender, sender.gender);
+    });
+  }, [incomingLikes, me, usersById]);
+
+  const incomingLikeUids = useMemo(
+    () => new Set(compatibleIncomingLikes.map((s) => s.fromUid)),
+    [compatibleIncomingLikes]
+  );
+
+  const recommendations = useMemo(() => {
+    if (!me) return [];
+    return rankDiscoveryProfiles(me, myPrivate, users, mySwipes, activeMatches, {
+      incomingLikeUids,
+      filters: advancedFilters,
+      isPlusActive: isPlusUser,
+    });
+  }, [me, myPrivate, users, mySwipes, activeMatches, incomingLikeUids, advancedFilters, isPlusUser]);
 
   const blockedUids = useMemo(
     () => buildBlockedUidSet(myPrivate?.blockedUserIds || [], userBlocks, me?.uid || ''),
@@ -1505,6 +1754,10 @@ function TonightAppShell() {
       setSelectedCrewId(null);
       setActiveTempChatId(targetChat.id);
       setNetworksSubTab('chats');
+    } else if (n.type === 'first_move') {
+      setTab('matches');
+    } else if (n.type === 'table_booking' || n.type === 'refund' || n.type === 'subscription') {
+      setTab('profile');
     }
   };
 
@@ -1702,6 +1955,14 @@ function TonightAppShell() {
               staffFeedbacks={adminStaffFeedbacks}
               assignmentHistory={adminAssignmentHistory}
               businessAuditLogs={adminBusinessAuditLogs}
+              membershipPlanConfig={membershipPlanConfig}
+              userSubscriptions={adminUserSubscriptions}
+              clubPaymentConfigs={clubPaymentConfigs}
+              tableCategories={tableCategories}
+              tableBookings={adminTableBookings}
+              paymentTransactions={adminPaymentTransactions}
+              tableRefunds={adminTableRefunds}
+              firstMoveLedger={adminFirstMoveLedger}
               settings={appSettings}
               onRequestPasscodeUnlock={() => setHiddenAdminOpen(true)}
               onOpenScanner={() => setTab('scanner')}
@@ -2014,8 +2275,17 @@ function TonightAppShell() {
                 activeMatches={activeMatches}
                 recommendations={recommendations}
                 myBookings={combinedBookings}
+                clubPaymentConfigs={clubPaymentConfigs}
+                tableCategories={tableCategories}
+                isPlusUser={isPlusUser}
+                plusPriceInr={membershipPlanConfig.plusPriceInr}
                 onNavigate={handleNavigate}
                 onSelectClub={(club) => updateUserDestination(me.uid, club)}
+                onOpenBookTable={(clubId) => {
+                  setBookTableInitialClubId(clubId || null);
+                  setBookTableModalOpen(true);
+                }}
+                onOpenPlusModal={() => setPlusModalOpen(true)}
               />
             )}
 
@@ -2024,9 +2294,19 @@ function TonightAppShell() {
                 me={me}
                 myPrivate={myPrivate}
                 profiles={recommendations}
+                mySwipes={mySwipes}
+                activeMatches={activeMatches}
+                incomingLikes={compatibleIncomingLikes}
+                allUsersById={usersById}
                 activeMatchCount={activeMatches.length}
                 maxActiveMatches={appSettings?.maxActiveMatches || 5}
                 settings={appSettings}
+                planConfig={membershipPlanConfig}
+                mySubscription={mySubscription}
+                outgoingFirstMoves={firstMoveRequests.filter((r) => r.senderUid === me.uid)}
+                advancedFilters={advancedFilters}
+                onChangeAdvancedFilters={setAdvancedFilters}
+                onOpenPlusModal={() => setPlusModalOpen(true)}
                 inspectedProfile={inspectedProfile}
                 onClearInspected={() => setInspectedProfile(null)}
                 onViewMatches={() => setTab('matches')}
@@ -2041,6 +2321,10 @@ function TonightAppShell() {
                 settings={appSettings}
                 onSelectClub={(club) => updateUserDestination(me.uid, club)}
                 onBack={() => setTab('home')}
+                onOpenBookTable={(clubId) => {
+                  setBookTableInitialClubId(clubId);
+                  setBookTableModalOpen(true);
+                }}
               />
             )}
 
@@ -2056,6 +2340,18 @@ function TonightAppShell() {
                 guestListRequests={myGuestListRequests}
                 notifications={notifications}
                 settings={appSettings}
+                isPlusUser={isPlusUser}
+                firstMoveRequests={firstMoveRequests}
+                incomingLikes={compatibleIncomingLikes}
+                blockedUids={blockedUids}
+                onOpenPlusModal={() => setPlusModalOpen(true)}
+                onOpenFirstMoveChat={(chatId) => {
+                  setTab('networks');
+                  setSelectedNetworkId(null);
+                  setSelectedCrewId(null);
+                  setActiveTempChatId(chatId);
+                  setNetworksSubTab('chats');
+                }}
               />
             )}
 
@@ -2081,6 +2377,7 @@ function TonightAppShell() {
                 bookingDisputes={myDisputes}
                 temporaryGroups={temporaryGroups}
                 temporaryChats={temporaryChats}
+                firstMoveRequests={firstMoveRequests}
                 activeTempChatId={activeTempChatId}
                 onSelectTempChatId={setActiveTempChatId}
                 onExpiredTrigger={triggerTemporaryExpirySweep}
@@ -2123,6 +2420,11 @@ function TonightAppShell() {
                 staffFeedbacks={myStaffFeedbacks}
                 bookingDisputes={myDisputes}
                 settings={appSettings}
+                planConfig={membershipPlanConfig}
+                mySubscription={mySubscription}
+                myTableBookings={myTableBookings}
+                myPaymentTransactions={myPaymentTransactions}
+                tableCategories={tableCategories}
                 onNavigate={handleNavigate}
                 onOpenNetwork={(net) => {
                   setTab('networks');
@@ -2135,6 +2437,11 @@ function TonightAppShell() {
                   setSelectedCrewId(crew.id);
                 }}
                 onOpenUser={(u) => setViewedUserProfile(u)}
+                onOpenPlusModal={() => setPlusModalOpen(true)}
+                onOpenBookTable={(clubId) => {
+                  setBookTableInitialClubId(clubId || null);
+                  setBookTableModalOpen(true);
+                }}
               />
             )}
 
@@ -2185,6 +2492,14 @@ function TonightAppShell() {
                 staffFeedbacks={isAdmin ? adminStaffFeedbacks : myStaffFeedbacks}
                 assignmentHistory={adminAssignmentHistory}
                 businessAuditLogs={adminBusinessAuditLogs}
+                membershipPlanConfig={membershipPlanConfig}
+                userSubscriptions={adminUserSubscriptions}
+                clubPaymentConfigs={clubPaymentConfigs}
+                tableCategories={tableCategories}
+                tableBookings={adminTableBookings}
+                paymentTransactions={adminPaymentTransactions}
+                tableRefunds={adminTableRefunds}
+                firstMoveLedger={adminFirstMoveLedger}
                 settings={appSettings}
                 onRequestPasscodeUnlock={() => setHiddenAdminOpen(true)}
                 onOpenScanner={() => setTab('scanner')}
@@ -2293,6 +2608,33 @@ function TonightAppShell() {
             setSelectedCrewId(crew.id);
           }}
           onSelectUser={(u) => setViewedUserProfile(u)}
+        />
+
+        <TonightPlusModal
+          open={plusModalOpen}
+          me={me}
+          myPrivate={myPrivate}
+          planConfig={membershipPlanConfig}
+          mySubscription={mySubscription}
+          myTransactions={myPaymentTransactions}
+          onClose={() => setPlusModalOpen(false)}
+        />
+
+        <BookTableModal
+          open={bookTableModalOpen}
+          me={me}
+          myPrivate={myPrivate}
+          clubs={clubs}
+          clubPaymentConfigs={clubPaymentConfigs}
+          tableCategories={tableCategories}
+          tableBookings={myTableBookings}
+          tableHolds={tableHolds}
+          planConfig={membershipPlanConfig}
+          initialClubId={bookTableInitialClubId}
+          onClose={() => {
+            setBookTableModalOpen(false);
+            setBookTableInitialClubId(null);
+          }}
         />
       </div>
     );

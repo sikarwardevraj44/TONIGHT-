@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   Compass,
+  Crown,
   Flame,
   MapPin,
   Pin,
@@ -11,8 +12,25 @@ import {
   Sparkles,
   Ticket,
 } from 'lucide-react';
-import { AppSettings, AppTab, Club, ClubEvent, CrowdBooking, DEFAULT_APP_SETTINGS, MatchRecord, UserProfile } from '../types';
-import { CLUB_DEFAULT_IMAGE, getSafeImageSrc, HERO_FALLBACK_IMAGE } from '../lib/imageUtils';
+import {
+  AppSettings,
+  AppTab,
+  Club,
+  ClubEvent,
+  ClubPaymentConfig,
+  CrowdBooking,
+  DEFAULT_APP_SETTINGS,
+  MatchRecord,
+  TableCategory,
+  UserProfile,
+} from '../types';
+import {
+  CLUB_DEFAULT_IMAGE,
+  getSafeImageSrc,
+  HERO_FALLBACK_IMAGE,
+  TONIGHT_PLUS_BG_IMAGE,
+  VIP_TABLE_DEFAULT_IMAGE,
+} from '../lib/imageUtils';
 import {
   formatPosterDateLabel,
   getLocalDateStr,
@@ -20,6 +38,7 @@ import {
   isPosterActiveForFeed,
   sortPostersForFeed,
 } from '../lib/nightlifeService';
+import { validateClubPaymentRouting } from '../lib/paymentEngine';
 import { PosterDetailModal } from './PosterDetailModal';
 import { BookingQRPassModal } from './BookingQRPassModal';
 
@@ -32,8 +51,14 @@ interface HomeViewProps {
   activeMatches: MatchRecord[];
   recommendations: UserProfile[];
   myBookings?: CrowdBooking[];
+  clubPaymentConfigs?: ClubPaymentConfig[];
+  tableCategories?: TableCategory[];
+  isPlusUser?: boolean;
+  plusPriceInr?: number;
   onNavigate: (tab: AppTab) => void;
   onSelectClub: (club: Club) => Promise<void>;
+  onOpenBookTable?: (clubId?: string) => void;
+  onOpenPlusModal?: () => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -45,8 +70,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
   activeMatches,
   recommendations,
   myBookings = [],
+  clubPaymentConfigs = [],
+  tableCategories = [],
+  isPlusUser = false,
+  plusPriceInr = 199,
   onNavigate,
   onSelectClub,
+  onOpenBookTable,
+  onOpenPlusModal,
 }) => {
   const [selectedPoster, setSelectedPoster] = useState<ClubEvent | null>(null);
   const [inspectBooking, setInspectBooking] = useState<CrowdBooking | null>(null);
@@ -281,6 +312,81 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </React.Fragment>
             ))}
           </div>
+        </section>
+      )}
+
+      {/* BOOK A TABLE HERO SHOWCASE + TONIGHT PLUS DISCOVERY BANNER */}
+      {(onOpenBookTable || onOpenPlusModal) && (
+        <section className="grid lg:grid-cols-12 gap-4">
+          {onOpenBookTable && (
+            <div className="lg:col-span-7 relative rounded-3xl overflow-hidden border border-[#FACC15]/30 bg-[#100D18] min-h-[210px] flex flex-col justify-between p-5 sm:p-6">
+              <img
+                src={VIP_TABLE_DEFAULT_IMAGE}
+                alt="VIP Club Table Reservation"
+                className="absolute inset-0 w-full h-full object-cover opacity-50"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#06050A] via-[#06050A]/80 to-[#06050A]/30" />
+              <div className="relative space-y-2 max-w-md">
+                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#FACC15]">
+                  DIRECT VENUE TABLES
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-display font-extrabold text-white leading-tight">
+                  BOOK A TABLE
+                </h2>
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                  Reserve VIP booths, rooftop lounges, and bottle tables with live slot locks and verified direct-to-club settlement.
+                </p>
+              </div>
+              <div className="relative pt-4 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenBookTable(me.selectedClubId || undefined)}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-black font-display font-extrabold text-xs tracking-wide uppercase flex items-center gap-2 cursor-pointer"
+                >
+                  <span>Reserve a Table</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <span className="text-[11px] font-mono-tabular text-zinc-300">
+                  {tableCategories.filter((t) => t.isActive).length} active table tiers ·{' '}
+                  {activeClubs.filter((c) => validateClubPaymentRouting(clubPaymentConfigs.find((cfg) => cfg.clubId === c.id)).valid).length}{' '}
+                  verified clubs
+                </span>
+              </div>
+            </div>
+          )}
+
+          {onOpenPlusModal && (
+            <div className="lg:col-span-5 relative rounded-3xl overflow-hidden border border-violet-500/35 bg-[#110C1D] min-h-[210px] flex flex-col justify-between p-5 sm:p-6">
+              <img
+                src={TONIGHT_PLUS_BG_IMAGE}
+                alt="TONIGHT PLUS Membership"
+                className="absolute inset-0 w-full h-full object-cover opacity-40"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#08060F] via-[#08060F]/75 to-[#08060F]/35" />
+              <div className="relative space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-violet-300 flex items-center gap-1.5">
+                  <Crown className="w-3.5 h-3.5 text-[#FACC15]" />
+                  <span>{isPlusUser ? 'MEMBERSHIP ACTIVE' : 'PREMIUM DISCOVERY'}</span>
+                </p>
+                <h2 className="text-xl sm:text-2xl font-display font-extrabold text-white">
+                  {isPlusUser ? 'TONIGHT PLUS Active' : `TONIGHT PLUS · ₹${plusPriceInr}/mo`}
+                </h2>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  Unlimited likes, See Who Liked You, 4 First Move intro credits/month, Swipe Rewind, Incognito, Travel Mode &amp; Weekly Spotlight.
+                </p>
+              </div>
+              <div className="relative pt-4">
+                <button
+                  type="button"
+                  onClick={onOpenPlusModal}
+                  className="min-h-[44px] px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-[#FACC15]" />
+                  <span>{isPlusUser ? 'Manage Membership & Credits' : 'Upgrade to TONIGHT PLUS'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
